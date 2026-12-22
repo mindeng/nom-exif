@@ -199,9 +199,15 @@ impl<'a> IfdHeaderTravel<'a> {
                 break;
             }
             let (_, sub_ifd) = self.parse_ifd_entry_header(pos as u32).map_err(
-                |e: nom::Err<nom::error::Error<&[u8]>>| ParsingError::Failed {
-                    kind: MalformedKind::IfdEntry,
-                    message: format!("parse ifd entry header failed: {e:?}"),
+                |e: nom::Err<nom::error::Error<&[u8]>>| match e {
+                    nom::Err::Incomplete(needed) => ParsingError::Need(match needed {
+                        Needed::Unknown => 1,
+                        Needed::Size(n) => n.get(),
+                    }),
+                    e => ParsingError::Failed {
+                        kind: MalformedKind::IfdEntry,
+                        message: format!("parse ifd entry header failed: {e:?}"),
+                    },
                 },
             )?;
             pos += IFD_ENTRY_SIZE;

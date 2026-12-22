@@ -222,7 +222,8 @@ fn find_exif_segment(input: &[u8]) -> IResult<&[u8], Option<Segment<'_>>> {
         );
 
         let s = &segment;
-        if (s.marker_code == MarkerCode::APP1.code() && check_exif_header(s.payload)?)
+        if (s.marker_code == MarkerCode::APP1.code()
+            && check_exif_header(s.payload).unwrap_or(false))
             || s.marker_code == MarkerCode::Sos.code()
         // searching stop at SOS
         {
