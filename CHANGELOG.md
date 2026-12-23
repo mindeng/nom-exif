@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## nom-exif v3.8.1 (2026-12-23)
 
 ### Fixed
 
