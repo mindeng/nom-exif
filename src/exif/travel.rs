@@ -175,11 +175,11 @@ impl<'a> IfdHeaderTravel<'a> {
             });
         }
 
-        if self.offset + 2 > self.data.len() {
-            return Err(ParsingError::Failed {
-                kind: MalformedKind::TiffHeader,
-                message: format!("invalid ifd offset: {}", self.offset),
-            });
+        if self.offset > self.data.len() {
+            // Request the gap plus the two-byte entry count. At the buffer
+            // boundary, parse_ifd_entry_num handles a missing or partial count.
+            let gap = self.offset - self.data.len();
+            return Err(ParsingError::Need(gap.saturating_add(2)));
         }
 
         let (_, entry_num) =
@@ -302,11 +302,16 @@ mod tests {
     }
 
     #[test]
-    fn travel_invalid_offset_guard() {
-        // offset + 2 > data.len() (covers line 176).
-        let data = vec![0u8; 1];
-        let mut t = IfdHeaderTravel::new(&data, 100, 0u16.into(), Endianness::Little);
-        assert!(t.travel_ifd(0).is_err());
+    fn travel_requests_missing_bytes_through_ifd_count() {
+        let data = [0u8; 1];
+        for (offset, missing) in [(0, 1), (1, 2), (100, 101)] {
+            let mut t = IfdHeaderTravel::new(&data, offset, 0u16.into(), Endianness::Little);
+            let err = t.travel_ifd(0).unwrap_err();
+            assert!(
+                matches!(err, ParsingError::Need(n) if n == missing),
+                "offset {offset}: {err:?}"
+            );
+        }
     }
 
     #[test]

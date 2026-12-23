@@ -4,19 +4,22 @@
 
 ### Fixed
 
-- **JPEG with XMP before EXIF, and TIFF with values after the image data** —
-  the JPEG scanner now skips APP1 segments without an EXIF header, and TIFF
-  traversal asks the parse loop for more bytes when an IFD's entry count,
-  entries, or entry values lie past the current buffer. Both layouts
-  previously failed on streaming sources with `Malformed` while succeeding
-  from memory.
+- **JPEG with XMP before EXIF** — the scanner now skips APP1 segments without
+  an EXIF header. Previously, an XMP segment before EXIF caused `Malformed`
+  on both streaming and in-memory sources.
+  [#70](https://github.com/mindeng/nom-exif/issues/70)
+  [#71](https://github.com/mindeng/nom-exif/pull/71)
+- **TIFF with IFDs or values beyond the streaming buffer** — the parser now
+  requests more bytes when the buffer lacks all or part of an IFD's entry
+  count, entries, or values. These files previously returned `Malformed`
+  on streaming sources while parsing successfully from memory.
   [#70](https://github.com/mindeng/nom-exif/issues/70)
   [#71](https://github.com/mindeng/nom-exif/pull/71)
 
 ### Notes
 
-- **Error variant for truncated or corrupt TIFFs** — when an IFD's entries or
-  an entry's value offset point past EOF, parsing now surfaces
+- **Error variant for truncated or corrupt TIFFs** — when an IFD's entry count,
+  entries, or values extend past EOF, parsing now surfaces
   `Error::Io(UnexpectedEof)` instead of `Error::Malformed { kind: IfdEntry }`
   or `Malformed { kind: TiffHeader }`. On the streaming path, an offset beyond
   the 1 GiB parse-buffer cap surfaces `Error::Io(Unsupported)`. This matches

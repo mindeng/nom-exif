@@ -1,5 +1,6 @@
-use nom_exif::{ExifIter, MediaParser, MediaSource};
-use std::io::Cursor;
+use nom_exif::{Error, ExifIter, MediaParser, MediaSource};
+use std::io::{Cursor, ErrorKind};
+use test_case::test_case;
 
 fn parse_both(bytes: Vec<u8>) -> [ExifIter; 2] {
     let mut parser = MediaParser::new();
@@ -97,6 +98,33 @@ fn tiff_reads_ifd_value_after_initial_buffer() {
     );
 }
 
+// The 128-byte MIME prefill and 8 KiB initial read leave 8320 bytes buffered.
+#[test_case(8319; "one count byte buffered")]
+#[test_case(8320; "no count bytes buffered")]
+fn tiff_ifd0_count_at_buffer_boundary(offset: u32) {
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend_from_slice(&offset.to_le_bytes());
+    tiff.resize(offset as usize, 0);
+    tiff.extend_from_slice(&ifd(&[entry(0x0112, 3, 1, 1)]));
+
+    assert_entries(tiff, &[(0x0112, "U16(1)")]);
+}
+
+#[test]
+fn tiff_truncated_ifd0_count_returns_unexpected_eof() {
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend_from_slice(&200u32.to_le_bytes());
+    tiff.resize(200, 0);
+    tiff.push(1); // Only the first byte of the two-byte entry count.
+
+    let mut parser = MediaParser::new();
+    let stream = MediaSource::seekable(Cursor::new(tiff.clone())).unwrap();
+    let memory = MediaSource::from_memory(tiff).unwrap();
+    for result in [parser.parse_exif(stream), parser.parse_exif(memory)] {
+        assert!(matches!(result, Err(Error::Io(e)) if e.kind() == ErrorKind::UnexpectedEof));
+    }
+}
+
 #[test]
 fn tiff_ifd0_crossing_initial_buffer() {
     // IFD0 spans 8 + 2 + 700*12 = 8410 bytes, crossing the streaming
@@ -116,8 +144,8 @@ fn tiff_ifd0_crossing_initial_buffer() {
 
 #[test]
 fn tiff_subifd_crossing_initial_buffer() {
-    // A 40-entry Exif sub-IFD starting at 8200 straddles the initial buffer
-    // end (8320 bytes), so its entry count and entries arrive in later fills.
+    // The initial buffer contains the count at 8200 but only part of the
+    // 40-entry Exif sub-IFD.
     const SUB_IFD_OFFSET: u32 = 8200;
     let mut tiff = b"II*\0".to_vec();
     tiff.extend_from_slice(&8u32.to_le_bytes());
