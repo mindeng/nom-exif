@@ -12,6 +12,20 @@ use crate::{
 
 use super::{exif_exif::IFD_ENTRY_SIZE, exif_iter::SUBIFD_TAGS};
 
+fn ifd_parse_error(
+    err: nom::Err<nom::error::Error<&[u8]>>,
+    kind: MalformedKind,
+    context: &str,
+) -> ParsingError {
+    match err {
+        nom::Err::Incomplete(needed) => nom_needed_to_parsing_error(needed),
+        err => ParsingError::Failed {
+            kind,
+            message: format!("{context}: {err:?}"),
+        },
+    }
+}
+
 /// Only iterates headers, don't parse entries.
 ///
 /// Currently only used to extract Exif data for *.tiff files.
@@ -184,13 +198,7 @@ impl<'a> IfdHeaderTravel<'a> {
 
         let (_, entry_num) =
             TiffHeader::parse_ifd_entry_num(&self.data[self.offset..], self.endian).map_err(
-                |e: nom::Err<nom::error::Error<&[u8]>>| match e {
-                    nom::Err::Incomplete(needed) => nom_needed_to_parsing_error(needed),
-                    e => ParsingError::Failed {
-                        kind: MalformedKind::TiffHeader,
-                        message: format!("parse ifd entry count failed: {e:?}"),
-                    },
-                },
+                |e| ifd_parse_error(e, MalformedKind::TiffHeader, "parse ifd entry count failed"),
             )?;
         let mut pos = self.offset + 2;
 
@@ -201,15 +209,9 @@ impl<'a> IfdHeaderTravel<'a> {
             if pos >= self.data.len() {
                 break;
             }
-            let (_, sub_ifd) = self.parse_ifd_entry_header(pos as u32).map_err(
-                |e: nom::Err<nom::error::Error<&[u8]>>| match e {
-                    nom::Err::Incomplete(needed) => nom_needed_to_parsing_error(needed),
-                    e => ParsingError::Failed {
-                        kind: MalformedKind::IfdEntry,
-                        message: format!("parse ifd entry header failed: {e:?}"),
-                    },
-                },
-            )?;
+            let (_, sub_ifd) = self.parse_ifd_entry_header(pos as u32).map_err(|e| {
+                ifd_parse_error(e, MalformedKind::IfdEntry, "parse ifd entry header failed")
+            })?;
             pos += IFD_ENTRY_SIZE;
 
             if let Some(ifd) = sub_ifd {
@@ -263,6 +265,24 @@ mod tests {
         }
         v.extend_from_slice(&[0u8; 4]);
         v
+    }
+
+    #[test]
+    fn ifd_parse_errors_preserve_kind_and_context() {
+        use nom::error::{Error, ErrorKind};
+
+        let error = || Error::new(&[][..], ErrorKind::Verify);
+        for (err, kind) in [
+            (nom::Err::Error(error()), MalformedKind::TiffHeader),
+            (nom::Err::Failure(error()), MalformedKind::IfdEntry),
+        ] {
+            let expected = format!("invalid IFD: {err:?}");
+            let result = ifd_parse_error(err, kind, "invalid IFD");
+            assert!(matches!(
+                result,
+                ParsingError::Failed { kind: actual, message } if actual == kind && message == expected
+            ));
+        }
     }
 
     #[test]

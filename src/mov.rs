@@ -250,6 +250,20 @@ mod tests {
     use crate::testkit::*;
     use test_case::test_case;
 
+    #[test]
+    fn incomplete_moov_requests_missing_header_and_body_bytes() {
+        let moov = b"\0\0\0\x10moov\0\0\0\x08free";
+        assert!(matches!(
+            extract_moov_body_from_buf(&moov[..6]),
+            Err(ParsingError::Need(2))
+        ));
+        assert!(matches!(
+            extract_moov_body_from_buf(&moov[..11]),
+            Err(ParsingError::Need(5))
+        ));
+        assert_eq!(extract_moov_body_from_buf(moov).unwrap(), 8..16);
+    }
+
     #[test_case("meta.mov")]
     fn mov_extract_mov(path: &str) {
         let _ = tracing_subscriber::fmt().with_test_writer().try_init();

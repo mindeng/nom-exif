@@ -286,6 +286,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unknown_input_size_requests_one_byte_and_preserves_state() {
+        let retry = nom_error_to_parsing_error_with_state(
+            nom::Err::Incomplete(nom::Needed::Unknown),
+            MalformedKind::IsoBmffBox,
+            Some(ParsingState::HeifExifSize(42)),
+        );
+        assert!(matches!(retry.err, ParsingError::Need(1)));
+        assert!(matches!(retry.state, Some(ParsingState::HeifExifSize(42))));
+    }
+
+    #[test]
     fn malformed_kind_is_copy_and_eq() {
         let a = MalformedKind::JpegSegment;
         let b = a;
