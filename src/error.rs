@@ -164,16 +164,23 @@ pub(crate) fn nom_err_to_malformed<T: Debug>(
     crate::Error::Malformed { kind, message }
 }
 
+/// Convert a `nom::Err::Incomplete` hint into the parse-loop's `Need` error.
+pub(crate) fn nom_needed_to_parsing_error(needed: nom::Needed) -> ParsingError {
+    match needed {
+        nom::Needed::Unknown => ParsingError::Need(1),
+        nom::Needed::Size(n) => ParsingError::Need(n.get()),
+    }
+}
+
 pub(crate) fn nom_error_to_parsing_error_with_state(
     e: nom::Err<nom::error::Error<&[u8]>>,
     kind: MalformedKind,
     state: Option<ParsingState>,
 ) -> ParsingErrorState {
     match e {
-        nom::Err::Incomplete(needed) => match needed {
-            nom::Needed::Unknown => ParsingErrorState::new(ParsingError::Need(1), state),
-            nom::Needed::Size(n) => ParsingErrorState::new(ParsingError::Need(n.get()), state),
-        },
+        nom::Err::Incomplete(needed) => {
+            ParsingErrorState::new(nom_needed_to_parsing_error(needed), state)
+        }
         nom::Err::Failure(e) | nom::Err::Error(e) => ParsingErrorState::new(
             ParsingError::Failed {
                 kind,

@@ -8,7 +8,7 @@ use crate::{
     bbox::{
         find_box, parse_video_tkhd_in_moov, travel_header, IlstBox, KeysBox, MvhdBox, ParseBox,
     },
-    error::{MalformedKind, ParsingError},
+    error::{nom_needed_to_parsing_error, MalformedKind, ParsingError},
     video::TrackInfoTag,
     EntryValue,
 };
@@ -149,10 +149,7 @@ pub(crate) fn extract_moov_body_from_buf(input: &[u8]) -> Result<Range<usize>, P
     let remain = input;
 
     let convert_error = |e: nom::Err<_>, msg: &str| match e {
-        nom::Err::Incomplete(needed) => match needed {
-            nom::Needed::Unknown => ParsingError::Need(1),
-            nom::Needed::Size(n) => ParsingError::Need(n.get()),
-        },
+        nom::Err::Incomplete(needed) => nom_needed_to_parsing_error(needed),
         nom::Err::Failure(_) | nom::Err::Error(_) => ParsingError::Failed {
             kind: MalformedKind::IsoBmffBox,
             message: msg.to_string(),

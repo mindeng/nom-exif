@@ -222,6 +222,9 @@ fn find_exif_segment(input: &[u8]) -> IResult<&[u8], Option<Segment<'_>>> {
         );
 
         let s = &segment;
+        // `parse_segment` only returns a complete segment payload, so any
+        // failure of the EXIF header check means "not an EXIF APP1" (e.g. XMP)
+        // and the scan should keep walking.
         if (s.marker_code == MarkerCode::APP1.code()
             && check_exif_header(s.payload).unwrap_or(false))
             || s.marker_code == MarkerCode::Sos.code()

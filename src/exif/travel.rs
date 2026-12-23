@@ -4,7 +4,7 @@ use nom::{
 };
 
 use crate::{
-    error::{MalformedKind, ParsingError},
+    error::{nom_needed_to_parsing_error, MalformedKind, ParsingError},
     exif::TiffHeader,
     values::{array_to_string, DataFormat},
     TagOrCode,
@@ -184,9 +184,12 @@ impl<'a> IfdHeaderTravel<'a> {
 
         let (_, entry_num) =
             TiffHeader::parse_ifd_entry_num(&self.data[self.offset..], self.endian).map_err(
-                |e: nom::Err<nom::error::Error<&[u8]>>| ParsingError::Failed {
-                    kind: MalformedKind::TiffHeader,
-                    message: format!("parse ifd entry count failed: {e:?}"),
+                |e: nom::Err<nom::error::Error<&[u8]>>| match e {
+                    nom::Err::Incomplete(needed) => nom_needed_to_parsing_error(needed),
+                    e => ParsingError::Failed {
+                        kind: MalformedKind::TiffHeader,
+                        message: format!("parse ifd entry count failed: {e:?}"),
+                    },
                 },
             )?;
         let mut pos = self.offset + 2;
@@ -200,10 +203,7 @@ impl<'a> IfdHeaderTravel<'a> {
             }
             let (_, sub_ifd) = self.parse_ifd_entry_header(pos as u32).map_err(
                 |e: nom::Err<nom::error::Error<&[u8]>>| match e {
-                    nom::Err::Incomplete(needed) => ParsingError::Need(match needed {
-                        Needed::Unknown => 1,
-                        Needed::Size(n) => n.get(),
-                    }),
+                    nom::Err::Incomplete(needed) => nom_needed_to_parsing_error(needed),
                     e => ParsingError::Failed {
                         kind: MalformedKind::IfdEntry,
                         message: format!("parse ifd entry header failed: {e:?}"),
@@ -282,13 +282,23 @@ mod tests {
     }
 
     #[test]
-    fn travel_data_past_eof_errors() {
-        // size > 4 with offset past EOF must error (covers lines 103-106 of the
-        // size>4 branch in parse_tag_entry_header). We do not assert the error
-        // kind — both Incomplete and Failed satisfy the contract.
+    fn travel_data_past_buffer_requests_more_bytes() {
+        // size > 4 with offset past the buffer asks the caller to fill more
+        // bytes rather than failing as malformed.
         let data = ifd(&[entry(0x010F /* Make */, 2, 100, 0x0000_FF00)]);
         let mut t = IfdHeaderTravel::new(&data, 0, 0u16.into(), Endianness::Little);
-        assert!(t.travel_ifd(0).is_err());
+        assert!(matches!(t.travel_ifd(0), Err(ParsingError::Need(n)) if n > 0));
+    }
+
+    #[test]
+    fn travel_ifd_entries_past_buffer_requests_more_bytes() {
+        // IFD claims 3 entries (36 bytes) but only 1 is buffered:
+        // parse_ifd_entry_num's Incomplete must become Need, not a hard error.
+        let mut data = 3u16.to_le_bytes().to_vec();
+        data.extend(entry(0x0112 /* Orientation */, 3, 1, 1));
+        let mut t = IfdHeaderTravel::new(&data, 0, 0u16.into(), Endianness::Little);
+        let err = t.travel_ifd(0).unwrap_err();
+        assert!(matches!(err, ParsingError::Need(24)), "got: {err:?}");
     }
 
     #[test]

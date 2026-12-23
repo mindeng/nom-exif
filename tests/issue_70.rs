@@ -1,23 +1,60 @@
 use nom_exif::{ExifIter, MediaParser, MediaSource};
 use std::io::Cursor;
 
-fn assert_orientation(bytes: Vec<u8>) {
+fn parse_both(bytes: Vec<u8>) -> [ExifIter; 2] {
     let mut parser = MediaParser::new();
     let stream = MediaSource::seekable(Cursor::new(bytes.clone())).unwrap();
     let memory = MediaSource::from_memory(bytes).unwrap();
-
-    for iter in [
+    [
         parser.parse_exif(stream).unwrap(),
         parser.parse_exif(memory).unwrap(),
-    ] {
-        assert_eq!(orientation(iter), ["U16(1)"]);
+    ]
+}
+
+fn collect_entries(iter: ExifIter) -> Vec<(u16, String)> {
+    iter.map(|entry| {
+        (
+            entry.tag().code(),
+            format!("{:?}", entry.into_result().unwrap()),
+        )
+    })
+    .collect()
+}
+
+fn assert_entries(bytes: Vec<u8>, expected: &[(u16, &str)]) {
+    let expected: Vec<(u16, String)> = expected
+        .iter()
+        .map(|&(tag, value)| (tag, value.to_string()))
+        .collect();
+    for iter in parse_both(bytes) {
+        assert_eq!(collect_entries(iter), expected);
     }
 }
 
-fn orientation(iter: ExifIter) -> Vec<String> {
-    iter.filter(|entry| entry.tag().code() == 0x0112)
-        .map(|entry| format!("{:?}", entry.into_result().unwrap()))
-        .collect()
+fn assert_entries_eq(bytes: Vec<u8>) -> Vec<(u16, String)> {
+    let [stream, memory] = parse_both(bytes);
+    let stream = collect_entries(stream);
+    let memory = collect_entries(memory);
+    assert_eq!(stream, memory);
+    stream
+}
+
+fn entry(tag: u16, format: u16, count: u32, value_or_offset: u32) -> Vec<u8> {
+    let mut e = Vec::with_capacity(12);
+    e.extend_from_slice(&tag.to_le_bytes());
+    e.extend_from_slice(&format.to_le_bytes());
+    e.extend_from_slice(&count.to_le_bytes());
+    e.extend_from_slice(&value_or_offset.to_le_bytes());
+    e
+}
+
+fn ifd(entries: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = (entries.len() as u16).to_le_bytes().to_vec();
+    for e in entries {
+        out.extend_from_slice(e);
+    }
+    out.extend_from_slice(&[0; 4]); // next IFD offset
+    out
 }
 
 fn app1(jpeg: &mut Vec<u8>, payload: &[u8]) {
@@ -36,10 +73,13 @@ fn jpeg_skips_xmp_app1_before_exif_app1() {
     app1(&mut jpeg, b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta/>");
     app1(&mut jpeg, &exif);
     jpeg.extend_from_slice(&[0xff, 0xda, 0, 2]);
+    // Must exceed the 128-byte MIME prefill: streaming sources otherwise
+    // exhaust the reader in the initial fill and fail with UnexpectedEof
+    // before the JPEG scanner ever runs (only PNG/WebP tolerate that).
     jpeg.resize(130, 0);
     jpeg.extend_from_slice(&[0xff, 0xd9]);
 
-    assert_orientation(jpeg);
+    assert_entries(jpeg, &[(0x0112, "U16(1)")]);
 }
 
 #[test]
@@ -51,5 +91,50 @@ fn tiff_reads_ifd_value_after_initial_buffer() {
     tiff.resize(10_000, 0);
     tiff.extend_from_slice(&[1, 2, 3, 4, 5]);
 
-    assert_orientation(tiff);
+    assert_entries(
+        tiff,
+        &[(0x0112, "U16(1)"), (0x8773, "Undefined([1, 2, 3, 4, 5])")],
+    );
+}
+
+#[test]
+fn tiff_ifd0_crossing_initial_buffer() {
+    // IFD0 spans 8 + 2 + 700*12 = 8410 bytes, crossing the streaming
+    // parser's initial fill (128-byte MIME prefill + 8 KiB).
+    let entries: Vec<Vec<u8>> = (0..700u16)
+        .map(|i| entry(0xC000 + i, 3 /* SHORT */, 1, u32::from(i)))
+        .collect();
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&ifd(&entries));
+
+    let got = assert_entries_eq(tiff);
+    assert_eq!(got.len(), 700);
+    assert_eq!(got[0], (0xC000, "U16(0)".to_string()));
+    assert_eq!(got[699], (0xC2BB, "U16(699)".to_string()));
+}
+
+#[test]
+fn tiff_subifd_crossing_initial_buffer() {
+    // A 40-entry Exif sub-IFD starting at 8200 straddles the initial buffer
+    // end (8320 bytes), so its entry count and entries arrive in later fills.
+    const SUB_IFD_OFFSET: u32 = 8200;
+    let mut tiff = b"II*\0".to_vec();
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&ifd(&[entry(
+        0x8769, /* ExifOffset */
+        4,      /* LONG */
+        1,
+        SUB_IFD_OFFSET,
+    )]));
+    tiff.resize(SUB_IFD_OFFSET as usize, 0);
+    let entries: Vec<Vec<u8>> = (0..40u16)
+        .map(|i| entry(0xC000 + i, 3 /* SHORT */, 1, u32::from(i)))
+        .collect();
+    tiff.extend_from_slice(&ifd(&entries));
+
+    let got = assert_entries_eq(tiff);
+    assert_eq!(got.len(), 41); // ExifOffset pointer + 40 sub-IFD entries
+    assert_eq!(got[0], (0x8769, "U32(8200)".to_string()));
+    assert_eq!(got[40], (0xC027, "U16(39)".to_string()));
 }
