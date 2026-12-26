@@ -410,6 +410,9 @@ impl EntryValue {
             EntryValue::F64(v) => Some(*v),
             EntryValue::URational(v) => v.to_f64(),
             EntryValue::IRational(v) => v.to_f64(),
+            // U64 values above i64::MAX have no `try_as_integer` result, but
+            // are still representable (approximately) as f64.
+            EntryValue::U64(v) => Some(*v as f64),
             v => v.try_as_integer().map(|x| x as f64),
         }
     }
@@ -1073,6 +1076,20 @@ mod tests {
             None
         );
         assert_eq!(EntryValue::Text("x".into()).try_as_float(), None);
+    }
+
+    #[test]
+    fn entry_value_try_as_float_large_u64() {
+        // U64 values above i64::MAX have no `try_as_integer` result, but they
+        // are still representable (approximately) as f64.
+        assert_eq!(
+            EntryValue::U64(u64::MAX).try_as_float(),
+            Some(u64::MAX as f64)
+        );
+        assert_eq!(
+            EntryValue::U64(i64::MAX as u64 + 1).try_as_float(),
+            Some(9_223_372_036_854_775_808.0)
+        );
     }
 
     #[test]
