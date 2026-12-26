@@ -1,5 +1,15 @@
 # Changelog
 
+## nom-exif v3.8.2 (2026-12-26)
+
+### Fixed
+
+- `EntryValue::try_as_float()` now converts `U64` values above `i64::MAX`
+  to `f64`. Previously, it returned `None` for these values. Integers with an
+  absolute value greater than 2⁵³ may lose precision during conversion.
+  `try_as_integer()` still returns `None` for values above `i64::MAX`.
+  Thanks @Paradoxicaly for [#72](https://github.com/mindeng/nom-exif/pull/72).
+
 ## nom-exif v3.8.1 (2026-12-23)
 
 ### Fixed

@@ -402,8 +402,10 @@ impl EntryValue {
         }
     }
 
-    /// Widen any numeric EntryValue (integer / rational / float) to f64.
-    /// Rationals with denominator=0 return None.
+    /// Convert any numeric `EntryValue` (integer, rational, or float) to `f64`.
+    ///
+    /// Integers with an absolute value greater than 2⁵³ may lose precision
+    /// when converted to `f64`. Rationals with a zero denominator return `None`.
     pub fn try_as_float(&self) -> Option<f64> {
         match self {
             EntryValue::F32(v) => Some(*v as f64),
