@@ -302,6 +302,19 @@ pub trait ParseBox<O> {
     fn parse_box(input: &[u8]) -> IResult<&[u8], O>;
 }
 
+/// Parses a time or duration of an `mvhd` or `tkhd` box: 64 bits in version 1
+/// of the box, 32 bits in version 0.
+fn be_time(version: u8) -> impl Fn(&[u8]) -> IResult<&[u8], u64> + Copy {
+    move |input| {
+        if version == 1 {
+            number::complete::be_u64(input)
+        } else {
+            let (remain, time) = number::complete::be_u32(input)?;
+            Ok((remain, time.into()))
+        }
+    }
+}
+
 /// auto implements parse_box for each Box which implements ParseBody
 impl<O, T: ParseBody<O>> ParseBox<O> for T {
     #[tracing::instrument(skip_all)]

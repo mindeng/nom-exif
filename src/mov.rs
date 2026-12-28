@@ -46,10 +46,9 @@ fn parse_mvhd_tkhd(moov_body: &[u8]) -> BTreeMap<TrackInfoTag, EntryValue> {
         if let Ok((_, mvhd)) = MvhdBox::parse_box(bbox.data) {
             entries.insert(TrackInfoTag::DurationMs, mvhd.duration_ms().into());
 
-            entries.insert(
-                TrackInfoTag::CreateDate,
-                EntryValue::DateTime(mvhd.creation_time()),
-            );
+            if let Some(time) = mvhd.creation_time() {
+                entries.insert(TrackInfoTag::CreateDate, EntryValue::DateTime(time));
+            }
         }
     }
 
