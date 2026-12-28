@@ -6,7 +6,7 @@ use nom::{
 
 use crate::error::MalformedKind;
 
-use super::{find_box, travel_while, BoxHolder, FullBoxHeader, ParseBody, ParseBox};
+use super::{be_time, find_box, travel_while, BoxHolder, FullBoxHeader, ParseBody, ParseBox};
 
 /// Represents a [movie header atom][1].
 ///
@@ -20,14 +20,14 @@ pub struct TkhdBox {
     header: FullBoxHeader,
 
     /// seconds since midnight, January 1, 1904
-    creation_time: u32,
+    creation_time: u64,
 
     /// seconds since midnight, January 1, 1904
-    modification_time: u32,
+    modification_time: u64,
 
     track_id: u32,
     // reserved: u32,
-    duration: u32,
+    duration: u64,
     // reserved2: u64,
     layer: u16,
     alt_group: u16,
@@ -41,6 +41,7 @@ pub struct TkhdBox {
 
 impl ParseBody<TkhdBox> for TkhdBox {
     fn parse_body(body: &[u8], header: FullBoxHeader) -> nom::IResult<&[u8], TkhdBox> {
+        let time = be_time(header.version);
         let (
             remain,
             (
@@ -61,11 +62,11 @@ impl ParseBody<TkhdBox> for TkhdBox {
                 _,
             ),
         ) = (
+            time,
+            time,
             be_u32,
             be_u32,
-            be_u32,
-            be_u32,
-            be_u32,
+            time,
             be_u64,
             be_u16,
             be_u16,
@@ -183,5 +184,15 @@ mod tests {
         let (_, bbox) = travel_while(&buf, |b| b.box_type() != "moov").unwrap();
         let bbox = bbox.unwrap();
         let _ = parse_video_tkhd_in_moov(bbox.body_data());
+    }
+
+    #[test]
+    fn tkhd_box_version_1() {
+        let mut data = b"\0\0\0\x68tkhd\x01\0\0\x03".to_vec();
+        data.extend([0; 84]);
+        data.extend(b"\x07\x80\0\0\x04\x38\0\0");
+
+        let (_, tkhd) = TkhdBox::parse_box(&data).unwrap();
+        assert_eq!((tkhd.width, tkhd.height), (1920, 1080));
     }
 }
