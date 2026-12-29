@@ -1,5 +1,23 @@
 # Changelog
 
+## nom-exif v3.8.3 (2026-12-29)
+
+### Fixed
+
+- **Version 1 `mvhd` and `tkhd` boxes in MP4/MOV** — `mvhd` and `tkhd` boxes
+  with `version == 1` store 64-bit timestamps and durations (ISO/IEC 14496-12),
+  but were previously read as 32-bit, shifting subsequent fields and producing
+  wrong `CreateDate`, `DurationMs`, `Width`, and `Height` values. Version 1
+  boxes are now parsed with 64-bit fields, overflowing 64-bit `creation_time`
+  values omit `CreateDate` instead of panicking, and unsupported box versions
+  (`version > 1`) are rejected cleanly. Thanks @EnzoLaurenceau for
+  [#74](https://github.com/mindeng/nom-exif/pull/74).
+
+### Notes
+
+- Minimum `chrono` dependency version is now `0.4.35` (for
+  `Duration::try_seconds`).
+
 ## nom-exif v3.8.2 (2026-12-26)
 
 ### Fixed
