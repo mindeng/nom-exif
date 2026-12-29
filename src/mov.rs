@@ -263,6 +263,33 @@ mod tests {
         assert_eq!(extract_moov_body_from_buf(moov).unwrap(), 8..16);
     }
 
+    #[test]
+    fn parse_isobmff_mvhd_version_1_overflow_and_unsupported_version() {
+        let make_mvhd = |version: u8, creation_time: u64, duration: u64| {
+            let mut mvhd = vec![0, 0, 0, 0x78, b'm', b'v', b'h', b'd', version, 0, 0, 0];
+            mvhd.extend(creation_time.to_be_bytes());
+            mvhd.extend(creation_time.to_be_bytes());
+            mvhd.extend(1000u32.to_be_bytes());
+            mvhd.extend(duration.to_be_bytes());
+            mvhd.extend([0; 76]);
+            mvhd.extend(2u32.to_be_bytes());
+            mvhd
+        };
+
+        let overflow_moov = make_mvhd(1, u64::MAX, 5_000_000_000);
+        let info = parse_isobmff(&overflow_moov).unwrap();
+        assert_eq!(
+            info.get(TrackInfoTag::DurationMs),
+            Some(&5_000_000_000u64.into())
+        );
+        assert_eq!(info.get(TrackInfoTag::CreateDate), None);
+
+        let unsupported_moov = make_mvhd(2, 3_789_676_800, 5_000_000_000);
+        let info = parse_isobmff(&unsupported_moov).unwrap();
+        assert_eq!(info.get(TrackInfoTag::DurationMs), None);
+        assert_eq!(info.get(TrackInfoTag::CreateDate), None);
+    }
+
     #[test_case("meta.mov")]
     fn mov_extract_mov(path: &str) {
         let _ = tracing_subscriber::fmt().with_test_writer().try_init();

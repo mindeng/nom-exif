@@ -186,13 +186,42 @@ mod tests {
         let _ = parse_video_tkhd_in_moov(bbox.body_data());
     }
 
+    fn version_1() -> Vec<u8> {
+        let mut data = b"\0\0\0\x68tkhd\x01\0\0\x03".to_vec();
+        data.extend(3_789_676_800u64.to_be_bytes()); // creation_time
+        data.extend(3_789_676_900u64.to_be_bytes()); // modification_time
+        data.extend(1u32.to_be_bytes()); // track_id
+        data.extend(0u32.to_be_bytes()); // reserved
+        data.extend(5_000_000_000u64.to_be_bytes()); // duration
+        data.extend(0u64.to_be_bytes()); // reserved2
+        data.extend(2u16.to_be_bytes()); // layer
+        data.extend(3u16.to_be_bytes()); // alt_group
+        data.extend(0x0100u16.to_be_bytes()); // volume
+        data.extend(0u16.to_be_bytes()); // reserved3
+        data.extend([0; 36]); // matrix
+        data.extend(b"\x07\x80\0\0\x04\x38\0\0"); // width=1920, height=1080
+        data
+    }
+
     #[test]
     fn tkhd_box_version_1() {
-        let mut data = b"\0\0\0\x68tkhd\x01\0\0\x03".to_vec();
-        data.extend([0; 84]);
-        data.extend(b"\x07\x80\0\0\x04\x38\0\0");
-
-        let (_, tkhd) = TkhdBox::parse_box(&data).unwrap();
+        let data = version_1();
+        let (remain, tkhd) = TkhdBox::parse_box(&data).unwrap();
+        assert!(remain.is_empty());
+        assert_eq!(tkhd.creation_time, 3_789_676_800);
+        assert_eq!(tkhd.modification_time, 3_789_676_900);
+        assert_eq!(tkhd.track_id, 1);
+        assert_eq!(tkhd.duration, 5_000_000_000);
+        assert_eq!(tkhd.layer, 2);
+        assert_eq!(tkhd.alt_group, 3);
+        assert_eq!(tkhd.volume, 0x0100);
         assert_eq!((tkhd.width, tkhd.height), (1920, 1080));
+    }
+
+    #[test]
+    fn tkhd_box_unsupported_version() {
+        let mut data = version_1();
+        data[8] = 2;
+        assert!(TkhdBox::parse_box(&data).is_err());
     }
 }

@@ -303,15 +303,15 @@ pub trait ParseBox<O> {
 }
 
 /// Parses a time or duration of an `mvhd` or `tkhd` box: 64 bits in version 1
-/// of the box, 32 bits in version 0.
+/// of the box, 32 bits in version 0. Rejects any other box version.
 fn be_time(version: u8) -> impl Fn(&[u8]) -> IResult<&[u8], u64> + Copy {
-    move |input| {
-        if version == 1 {
-            number::complete::be_u64(input)
-        } else {
+    move |input| match version {
+        0 => {
             let (remain, time) = number::complete::be_u32(input)?;
             Ok((remain, time.into()))
         }
+        1 => number::complete::be_u64(input),
+        _ => context("unsupported box version", fail()).parse(input),
     }
 }
 

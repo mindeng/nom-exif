@@ -137,7 +137,7 @@ mod tests {
     fn version_1(creation_time: u64, duration: u64) -> Vec<u8> {
         let mut data = b"\0\0\0\x78mvhd\x01\0\0\0".to_vec();
         data.extend(creation_time.to_be_bytes());
-        data.extend(creation_time.to_be_bytes());
+        data.extend(creation_time.saturating_add(1).to_be_bytes());
         data.extend(1000u32.to_be_bytes());
         data.extend(duration.to_be_bytes());
         data.extend([0; 76]);
@@ -148,7 +148,10 @@ mod tests {
     #[test]
     fn mvhd_box_version_1() {
         let data = version_1(3_789_676_800, 5_000_000_000);
-        let (_, mvhd) = MvhdBox::parse_box(&data).unwrap();
+        let (remain, mvhd) = MvhdBox::parse_box(&data).unwrap();
+        assert!(remain.is_empty());
+        assert_eq!(mvhd.creation_time, 3_789_676_800);
+        assert_eq!(mvhd.modification_time, 3_789_676_801);
         assert_eq!(mvhd.duration_ms(), 5_000_000_000);
         assert_eq!(mvhd.next_track_id, 2);
         assert_eq!(
@@ -156,8 +159,19 @@ mod tests {
             "2024-02-02T00:00:00+00:00"
         );
 
-        let data = version_1(u64::MAX, 0);
-        let (_, mvhd) = MvhdBox::parse_box(&data).unwrap();
-        assert_eq!(mvhd.creation_time(), None);
+        // Covers all three overflow boundaries in `creation_time_naive`:
+        // u64 -> i64 conversion, Duration::try_seconds, and checked_add_signed.
+        for creation_time in [u64::MAX, i64::MAX as u64, 10_000_000_000_000] {
+            let data = version_1(creation_time, 0);
+            let (_, mvhd) = MvhdBox::parse_box(&data).unwrap();
+            assert_eq!(mvhd.creation_time(), None, "creation_time={creation_time}");
+        }
+    }
+
+    #[test]
+    fn mvhd_box_unsupported_version() {
+        let mut data = version_1(3_789_676_800, 5_000_000_000);
+        data[8] = 2;
+        assert!(MvhdBox::parse_box(&data).is_err());
     }
 }
