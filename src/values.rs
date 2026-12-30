@@ -500,6 +500,12 @@ fn parse_naive_time(s: String) -> Result<NaiveDateTime, EntryError> {
         .map_err(|_| EntryError::InvalidValue("invalid time format"))
 }
 
+/// Whether a date can be assembled with the given offset string.
+pub(crate) fn is_valid_tz_str(tz: &str) -> bool {
+    let s = format!("2000:01:01 00:00:00 {}", repair_tz_str(tz));
+    DateTime::parse_from_str(&s, "%Y:%m:%d %H:%M:%S %z").is_ok()
+}
+
 fn repair_tz_str(tz: &str) -> String {
     if let Some(idx) = tz.find(":") {
         if tz[idx..].len() < 3 {
