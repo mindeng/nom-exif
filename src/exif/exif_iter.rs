@@ -6,7 +6,7 @@ use nom::{number::complete, Parser};
 use crate::{
     error::EntryError,
     slice::SliceChecked,
-    values::{DataFormat, EntryData, IRational, URational},
+    values::{is_valid_tz_str, DataFormat, EntryData, IRational, URational},
     EntryValue, ExifTag,
 };
 
@@ -213,15 +213,49 @@ pub(crate) fn input_into_iter(
     }
     tracing::debug!(?header, offset = start);
 
-    let mut ifd0 = IfdIter::try_new(0, input.clone(), header.to_owned(), start, None)?;
+    let mut ifd0 = IfdIter::try_new(
+        0,
+        input.clone(),
+        header.to_owned(),
+        start,
+        TzOffsets::default(),
+    )?;
 
-    let tz = ifd0.find_tz_offset();
+    let tz = ifd0.find_tz_offsets();
     ifd0.tz = tz.clone();
     let iter: ExifIter = ExifIter::new(input, header, tz, ifd0);
 
     tracing::debug!(?iter, "got IFD0");
 
     Ok(iter)
+}
+
+/// Time zone offsets of the Exif date tags. Each date tag has its own offset
+/// tag, and they differ e.g. if a photo is edited in another time zone.
+/// Blank and malformed offsets are left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TzOffsets {
+    /// `OffsetTime`, belongs to `ModifyDate`
+    modify: Option<String>,
+    /// `OffsetTimeOriginal`, belongs to `DateTimeOriginal`
+    original: Option<String>,
+    /// `OffsetTimeDigitized`, belongs to `CreateDate`
+    digitized: Option<String>,
+}
+
+impl TzOffsets {
+    /// The offset for the given date tag, or else the offset of another date.
+    fn for_tag(&self, tag: u16) -> &Option<String> {
+        let own = match ExifTag::from_code(tag) {
+            Some(ExifTag::ModifyDate) => &self.modify,
+            Some(ExifTag::CreateDate) => &self.digitized,
+            _ => &self.original,
+        };
+        [own, &self.original, &self.digitized]
+            .into_iter()
+            .find(|tz| tz.is_some())
+            .unwrap_or(&self.modify)
+    }
 }
 
 /// An iterator version of [`Exif`](crate::Exif). Use [`ExifIterEntry`] as
@@ -239,7 +273,7 @@ pub(crate) fn input_into_iter(
 pub struct ExifIter {
     input: Bytes,
     tiff_header: TiffHeader,
-    tz: Option<String>,
+    tz: TzOffsets,
     ifd0: IfdIter,
 
     // Iterating status
@@ -283,7 +317,7 @@ impl ExifIter {
     pub(crate) fn new(
         input: bytes::Bytes,
         tiff_header: TiffHeader,
-        tz: Option<String>,
+        tz: TzOffsets,
         ifd0: IfdIter,
     ) -> ExifIter {
         let ifds = vec![ifd0.clone()];
@@ -698,7 +732,7 @@ pub(crate) struct IfdIter {
     header: TiffHeader,
     entry_num: u16,
 
-    pub tz: Option<String>,
+    pub tz: TzOffsets,
 
     // Iterating status
     index: u16,
@@ -774,7 +808,7 @@ impl IfdIter {
         input: Bytes,
         header: TiffHeader,
         offset: usize,
-        tz: Option<String>,
+        tz: TzOffsets,
     ) -> crate::Result<Self> {
         if input.len() < 2 {
             return Err(crate::Error::Malformed {
@@ -898,7 +932,7 @@ impl IfdIter {
             data_format,
             components_num,
         };
-        match EntryValue::parse(&entry, &self.tz) {
+        match EntryValue::parse(&entry, self.tz.for_tag(tag)) {
             Ok(v) => (tag, IfdEntry::Entry(v)),
             Err(e) => (tag, IfdEntry::Err(e)),
         }
@@ -955,23 +989,30 @@ impl IfdIter {
         None
     }
 
-    pub fn find_tz_offset(&self) -> Option<String> {
-        let iter = self.find_exif_iter()?;
-        let mut offset = None;
+    pub fn find_tz_offsets(&self) -> TzOffsets {
+        let mut tz = TzOffsets::default();
+        let Some(iter) = self.find_exif_iter() else {
+            return tz;
+        };
         for entry in iter {
             let Some(tag) = entry.0 else {
                 continue;
             };
-            if tag.code() == ExifTag::OffsetTimeOriginal.code()
-                || tag.code() == ExifTag::OffsetTimeDigitized.code()
-            {
-                return entry.1.as_str().map(|x| x.to_owned());
-            } else if tag.code() == ExifTag::OffsetTime.code() {
-                offset = entry.1.as_str().map(|x| x.to_owned());
+            let slot = match tag.tag() {
+                Some(ExifTag::OffsetTime) => &mut tz.modify,
+                Some(ExifTag::OffsetTimeOriginal) => &mut tz.original,
+                Some(ExifTag::OffsetTimeDigitized) => &mut tz.digitized,
+                _ => continue,
+            };
+            if slot.is_none() {
+                *slot = entry
+                    .1
+                    .as_str()
+                    .filter(|x| is_valid_tz_str(x))
+                    .map(|x| x.to_owned());
             }
         }
-
-        offset
+        tz
     }
 
     // Assume the current ifd is GPSInfo subifd.
@@ -1223,7 +1264,7 @@ mod tests {
         "2023-07-09T20:36:33+08:00",
         MediaMimeImage::Jpeg
     )]
-    #[test_case("exif-no-tz.jpg", "", "2023-07-09 20:36:33", MediaMimeImage::Jpeg)]
+    #[test_case("exif-no-tz.jpg", "-", "2023-07-09 20:36:33", MediaMimeImage::Jpeg)]
     #[test_case("broken.jpg", "-", "2014-09-21 15:51:22", MediaMimeImage::Jpeg)]
     #[test_case(
         "exif.heic",
@@ -1254,7 +1295,10 @@ mod tests {
         } else {
             Some(tz.to_string())
         };
-        assert_eq!(iter.tz, expect);
+        assert_eq!(
+            iter.tz.for_tag(crate::ExifTag::DateTimeOriginal.code()),
+            &expect
+        );
         let exif: Exif = iter.into();
         let value = exif.get(crate::ExifTag::DateTimeOriginal);
         if time == "-" {
@@ -1490,6 +1534,96 @@ mod tests {
             tags.contains(&crate::ExifTag::GPSVersionID.code()),
             "GPSVersionID (tag 0) should be visible to iterators; got {tags:?}"
         );
+    }
+
+    /// Build a little-endian TIFF with the three date tags, all set to
+    /// `2025:07:01 12:00:00`, and the given offset tags.
+    fn tiff_with_offsets(offsets: &[(crate::ExifTag, &str)]) -> Vec<u8> {
+        use crate::ExifTag::*;
+        const DATE: &str = "2025:07:01 12:00:00";
+
+        fn put_ifd(buf: &mut Vec<u8>, entries: &[(u16, &str)], exif_ifd: bool) {
+            let count = entries.len() + exif_ifd as usize;
+            let mut data_pos = buf.len() + 2 + count * 12 + 4;
+            let mut data = Vec::new();
+            buf.extend((count as u16).to_le_bytes());
+            for (tag, text) in entries {
+                let mut text = text.as_bytes().to_vec();
+                text.push(0);
+                buf.extend(tag.to_le_bytes());
+                buf.extend(2u16.to_le_bytes());
+                buf.extend((text.len() as u32).to_le_bytes());
+                if text.len() > 4 {
+                    buf.extend((data_pos as u32).to_le_bytes());
+                    data_pos += text.len();
+                    data.extend(text);
+                } else {
+                    text.resize(4, 0);
+                    buf.extend(text);
+                }
+            }
+            if exif_ifd {
+                buf.extend(ExifOffset.code().to_le_bytes());
+                buf.extend(4u16.to_le_bytes());
+                buf.extend(1u32.to_le_bytes());
+                buf.extend((data_pos as u32).to_le_bytes());
+            }
+            buf.extend(0u32.to_le_bytes());
+            buf.extend(data);
+        }
+
+        let mut buf = b"II*\0\x08\0\0\0".to_vec();
+        put_ifd(&mut buf, &[(ModifyDate.code(), DATE)], true);
+        let mut entries = vec![(DateTimeOriginal.code(), DATE), (CreateDate.code(), DATE)];
+        entries.extend(offsets.iter().map(|(tag, s)| (tag.code(), *s)));
+        put_ifd(&mut buf, &entries, false);
+        buf
+    }
+
+    // Expected offsets are for ModifyDate, DateTimeOriginal and CreateDate.
+    // "" means that the date has no time zone.
+    #[test_case(&[("OffsetTime", "+01:00"), ("OffsetTimeOriginal", "+02:00"), ("OffsetTimeDigitized", "+03:00")],
+        ["+01:00", "+02:00", "+03:00"]; "own offsets")]
+    #[test_case(&[("OffsetTime", "+01:00"), ("OffsetTimeOriginal", "+02:00")],
+        ["+01:00", "+02:00", "+02:00"]; "no digitized offset")]
+    #[test_case(&[("OffsetTimeOriginal", "+02:00"), ("OffsetTimeDigitized", "+03:00")],
+        ["+02:00", "+02:00", "+03:00"]; "no modify offset")]
+    #[test_case(&[("OffsetTimeOriginal", "+02:00")],
+        ["+02:00", "+02:00", "+02:00"]; "only original offset")]
+    #[test_case(&[("OffsetTime", "+01:00")],
+        ["+01:00", "+01:00", "+01:00"]; "only modify offset")]
+    #[test_case(&[("OffsetTime", "   :  "), ("OffsetTimeOriginal", "+02:00")],
+        ["+02:00", "+02:00", "+02:00"]; "blank modify offset")]
+    #[test_case(&[("OffsetTime", "+1:00"), ("OffsetTimeOriginal", "+02:00"), ("OffsetTimeDigitized", "UTC+3")],
+        ["+02:00", "+02:00", "+02:00"]; "malformed offsets")]
+    #[test_case(&[("OffsetTime", "   :  "), ("OffsetTimeOriginal", "   :  "), ("OffsetTimeDigitized", "+03:00")],
+        ["+03:00", "+03:00", "+03:00"]; "only digitized offset is valid")]
+    #[test_case(&[("OffsetTimeDigitized", "+03:00"), ("OffsetTimeOriginal", "   :  ")],
+        ["+03:00", "+03:00", "+03:00"]; "blank original offset after digitized")]
+    #[test_case(&[("OffsetTime", "+01:00"), ("OffsetTimeOriginal", "UTC+2")],
+        ["+01:00", "+01:00", "+01:00"]; "malformed original offset")]
+    #[test_case(&[("OffsetTime", "   :  "), ("OffsetTime", "+01:00"), ("OffsetTime", "+04:00")],
+        ["+01:00", "+01:00", "+01:00"]; "duplicate offsets")]
+    #[test_case(&[("OffsetTime", "+01:0"), ("OffsetTimeOriginal", "+02:00")],
+        ["+01:00", "+02:00", "+02:00"]; "offset without its last digit")]
+    #[test_case(&[], ["", "", ""]; "no offsets")]
+    fn dates_use_their_own_offset(offsets: &[(&str, &str)], expect: [&str; 3]) {
+        use crate::ExifTag::*;
+        let offsets: Vec<_> = offsets
+            .iter()
+            .map(|(name, s)| (name.parse().unwrap(), *s))
+            .collect();
+        let exif: Exif = input_into_iter(tiff_with_offsets(&offsets), None)
+            .unwrap()
+            .into();
+        let actual = [ModifyDate, DateTimeOriginal, CreateDate].map(|tag| {
+            let date = exif.get(tag).unwrap().as_datetime().unwrap();
+            assert_eq!(date.into_naive().to_string(), "2025-07-01 12:00:00");
+            date.aware()
+                .map(|t| t.offset().to_string())
+                .unwrap_or_default()
+        });
+        assert_eq!(actual, expect);
     }
 
     /// Map tag code -> IfdKind for every entry a file yields.
