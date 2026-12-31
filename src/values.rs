@@ -80,6 +80,8 @@ pub enum EntryValue {
     U8Array(Vec<u8>),
     U16Array(Vec<u16>),
     U32Array(Vec<u32>),
+
+    I32Array(Vec<i32>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -238,13 +240,23 @@ impl EntryValue {
                     count: x,
                 }),
             },
-            DataFormat::I32 => match components_num {
-                1 => Ok(Self::I32(i32::try_from_bytes(data, endian)?)),
-                x => Err(EntryError::InvalidShape {
-                    format: data_format as u16,
-                    count: x,
-                }),
-            },
+            DataFormat::I32 => {
+                if components_num == 1 {
+                    Ok(Self::I32(i32::try_from_bytes(data, endian)?))
+                } else {
+                    let (_, v) = many_m_n::<_, nom::error::Error<_>, _>(
+                        components_num as usize,
+                        components_num as usize,
+                        nom::number::complete::i32(endian),
+                    )
+                    .parse(data)
+                    .map_err(|_| EntryError::InvalidShape {
+                        format: DataFormat::I32 as u16,
+                        count: components_num,
+                    })?;
+                    Ok(Self::I32Array(v))
+                }
+            }
             DataFormat::IRational => {
                 let rationals = entry.try_as_rationals::<i32>()?;
                 if rationals.len() == 1 {
@@ -475,6 +487,14 @@ impl EntryValue {
         }
     }
 
+    pub fn as_i32_slice(&self) -> Option<&[i32]> {
+        if let EntryValue::I32Array(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+
     pub fn as_undefined(&self) -> Option<&[u8]> {
         if let EntryValue::Undefined(v) = self {
             Some(v)
@@ -629,6 +649,7 @@ impl Serialize for EntryValue {
             EntryValue::U8Array(v) => v.serialize(serializer),
             EntryValue::U16Array(v) => v.serialize(serializer),
             EntryValue::U32Array(v) => v.serialize(serializer),
+            EntryValue::I32Array(v) => v.serialize(serializer),
         }
     }
 }
@@ -679,6 +700,7 @@ impl Display for EntryValue {
             EntryValue::U8Array(v) => fmt_array_to_string("U8Array", v, f),
             EntryValue::U32Array(v) => fmt_array_to_string("U32Array", v, f),
             EntryValue::U16Array(v) => fmt_array_to_string("U16Array", v, f),
+            EntryValue::I32Array(v) => fmt_array_to_string("I32Array", v, f),
         }
     }
 }
@@ -1115,6 +1137,10 @@ mod tests {
             Some(&[1u32, 2][..])
         );
         assert_eq!(
+            EntryValue::I32Array(vec![-1, 2]).as_i32_slice(),
+            Some(&[-1i32, 2][..])
+        );
+        assert_eq!(
             EntryValue::Undefined(vec![1, 2]).as_undefined(),
             Some(&[1u8, 2][..])
         );
@@ -1302,6 +1328,8 @@ mod tests {
         assert!(s.starts_with("U16Array"));
         let s = format!("{}", EntryValue::U32Array(vec![1, 2]));
         assert!(s.starts_with("U32Array"));
+        let s = format!("{}", EntryValue::I32Array(vec![-1, 2]));
+        assert!(s.starts_with("I32Array"));
     }
 
     #[test]
@@ -1426,6 +1454,16 @@ mod tests {
         };
         let v = EntryValue::parse(&entry, &None).unwrap();
         assert!(matches!(v, EntryValue::U32Array(ref a) if a == &[1u32, 2]));
+
+        let entry = EntryData {
+            tag: 0,
+            endian: Endianness::Little,
+            data: &[0xFF, 0xFF, 0xFF, 0xFF, 2, 0, 0, 0],
+            data_format: DataFormat::I32,
+            components_num: 2,
+        };
+        let v = EntryValue::parse(&entry, &None).unwrap();
+        assert!(matches!(v, EntryValue::I32Array(ref a) if a == &[-1i32, 2]));
 
         let entry = EntryData {
             tag: 0,
