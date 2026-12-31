@@ -21,6 +21,8 @@ track metadata** through a single unified API. Built on
   the embedded video's track metadata.
 - RAW format support — Canon CR3, Fujifilm RAF, Phase One IIQ,
   alongside JPEG / HEIC / TIFF.
+- Apple maker notes — iPhone tags such as the Live Photo
+  `ContentIdentifier` via `Exif::get_apple(AppleTag::…)`.
 - Three input modes — files, arbitrary `Read` / `Read + Seek` (network
   streams, pipes), or in-RAM bytes (WASM, mobile, HTTP proxies).
 - Sync and async unified under one `MediaParser`.

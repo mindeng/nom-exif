@@ -75,6 +75,13 @@ pub enum IfdKind {
 
     /// The Interoperability sub-IFD, reached via `InteropOffset` (`0xa005`).
     Interop,
+
+    /// The IFD inside an Apple maker note (iPhone/iPad photos), reached via
+    /// `MakerNote` (`0x927c`) in the Exif sub-IFD when the note starts with
+    /// `Apple iOS\0`. Its codes are Apple's own; name them with
+    /// [`crate::AppleTag`]. The `MakerNote` entry itself is still yielded
+    /// with its raw bytes.
+    AppleMakerNote,
 }
 
 impl std::fmt::Display for IfdKind {
@@ -84,6 +91,7 @@ impl std::fmt::Display for IfdKind {
             IfdKind::Exif => "exif",
             IfdKind::Gps => "gps",
             IfdKind::Interop => "interop",
+            IfdKind::AppleMakerNote => "apple",
         };
         f.write_str(s)
     }
@@ -647,8 +655,15 @@ impl Iterator for ExifIter {
                                 self.ifds.push(ifd);
                                 continue;
                             }
+                            // An Apple maker note is yielded as is, then its
+                            // IFD is iterated like a sub-IFD.
+                            let maker_note = ifd.apple_maker_note(tc.code());
                             let res = Some(ExifIterEntry::make_ok(ifd.ifd_idx, ifd.kind, tc, v));
                             self.ifds.push(ifd);
+                            if let Some(note) = maker_note {
+                                tracing::debug!(?note, "got Apple maker note IFD");
+                                self.ifds.push(note);
+                            }
                             return res;
                         }
                         IfdEntry::Err(e) => {
@@ -725,6 +740,46 @@ impl IfdIter {
             Some(c) if c == ExifTag::InteropOffset.code() => IfdKind::Interop,
             _ => IfdKind::Tiff,
         }
+    }
+
+    /// The IFD of the Apple maker note held by the entry that was just
+    /// read, if that entry (`code`) is the Exif IFD's `MakerNote` and holds
+    /// one. Offsets inside the note are relative to its start, so the new
+    /// iterator gets the note's bytes as its input.
+    fn apple_maker_note(&self, code: u16) -> Option<IfdIter> {
+        if self.kind != IfdKind::Exif || code != ExifTag::MakerNote.code() {
+            return None;
+        }
+        let entry_pos = self.pos.checked_sub(IFD_ENTRY_SIZE)?;
+        let entry = self
+            .input
+            .slice_checked(entry_pos..entry_pos.checked_add(IFD_ENTRY_SIZE)?)?;
+        let endian = self.header.endian;
+        let (_, (data_format, size, offset)) = (
+            complete::u16::<_, nom::error::Error<_>>(endian),
+            complete::u32(endian),
+            complete::u32(endian),
+        )
+            .parse(&entry[2..])
+            .ok()?;
+        // UNDEFINED, larger than the 4 bytes that fit in the entry.
+        if DataFormat::try_from(data_format).ok()? != DataFormat::Undefined || size <= 4 {
+            return None;
+        }
+        let start = offset as usize;
+        let end = start.checked_add(size as usize)?;
+        if end > self.input.len() {
+            return None;
+        }
+        let note = self.input.slice(start..end);
+        let header = super::apple::maker_note_header(&note)?;
+        let offset = header.ifd0_offset as usize;
+        let mut iter = IfdIter::try_new(self.ifd_idx, note, header, offset, self.tz.clone())
+            .map_err(|e| tracing::warn!(?e, "Apple maker note IFD failed"))
+            .ok()?;
+        iter.tag_code = Some(code.into());
+        iter.kind = IfdKind::AppleMakerNote;
+        Some(iter)
     }
 
     fn is_gps_subifd(&self) -> bool {
@@ -874,7 +929,9 @@ impl IfdIter {
             data
         };
 
-        if SUBIFD_TAGS.contains(&tag) {
+        // Sub-IFD pointers are only meaningful in the standard namespaces;
+        // a maker note's codes are its own.
+        if SUBIFD_TAGS.contains(&tag) && self.kind != IfdKind::AppleMakerNote {
             if let Some(value) = self.new_ifd_iter(self.ifd_idx, value_or_offset, Some(tag)) {
                 return (tag, value);
             }
@@ -1172,6 +1229,10 @@ impl Iterator for IfdIter {
 
         let endian = self.header.endian;
         if self.index > self.entry_num {
+            return None;
+        }
+        if self.index == self.entry_num && self.kind == IfdKind::AppleMakerNote {
+            // A maker note holds a single IFD, there is no chain to follow.
             return None;
         }
         if self.index == self.entry_num {

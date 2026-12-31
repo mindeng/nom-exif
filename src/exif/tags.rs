@@ -416,6 +416,9 @@ impl ExifTag {
                 _ => None,
             },
 
+            // Maker note codes are the vendor's own, see `AppleTag`.
+            IfdKind::AppleMakerNote => None,
+
             // In TIFF/Exif directories the low range is *not* GPS, so the flat
             // table's answers there are wrong. Only codes we explicitly know
             // in this namespace resolve.
