@@ -87,7 +87,10 @@ pub enum EntryValue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EntryData<'a> {
     pub endian: Endianness,
-    pub tag: u16,
+    /// The standard tag this entry is, resolved in its IFD namespace
+    /// (`ExifTag::from_code_in`). `None` for unknown and vendor codes, so
+    /// those never get tag-specific semantics such as date parsing.
+    pub tag: Option<ExifTag>,
     pub data: &'a [u8],
     pub data_format: DataFormat,
     pub components_num: u32,
@@ -143,7 +146,6 @@ impl EntryValue {
         }
 
         let endian = entry.endian;
-        let tag = entry.tag;
         let data_format = entry.data_format;
         let data = entry.data;
         let components_num = entry.components_num;
@@ -152,8 +154,7 @@ impl EntryValue {
             return Ok(EntryValue::variant_default(data_format));
         }
 
-        let exif_tag = ExifTag::from_code(tag);
-        if let Some(tag) = exif_tag {
+        if let Some(tag) = entry.tag {
             if tag == ExifTag::DateTimeOriginal
                 || tag == ExifTag::CreateDate
                 || tag == ExifTag::ModifyDate
@@ -1174,7 +1175,7 @@ mod tests {
         ];
         for (fmt, data, count) in cases {
             let entry = EntryData {
-                tag: 0,
+                tag: None,
                 endian: Endianness::Little,
                 data,
                 data_format: *fmt,
@@ -1228,7 +1229,7 @@ mod tests {
         ];
         for (fmt, check) in formats {
             let entry = EntryData {
-                tag: 0,
+                tag: None,
                 endian: Endianness::Little,
                 data: &[0u8],
                 data_format: *fmt,
@@ -1245,7 +1246,7 @@ mod tests {
         // components_num=1 should error (drives the rational decode path
         // through to an error result — covers parts of try_as_rationals).
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             data: &[0u8; 1],
             data_format: DataFormat::URational,
@@ -1424,7 +1425,7 @@ mod tests {
         ];
         for (fmt, data, check) in cases {
             let entry = EntryData {
-                tag: 0,
+                tag: None,
                 endian: Endianness::Little,
                 data,
                 data_format: *fmt,
@@ -1436,7 +1437,7 @@ mod tests {
 
         // Multi-component success paths for U16/U32/U8 arrays + rationals.
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             data: &[1, 0, 2, 0],
             data_format: DataFormat::U16,
@@ -1446,7 +1447,7 @@ mod tests {
         assert!(matches!(v, EntryValue::U16Array(ref a) if a == &[1u16, 2]));
 
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             data: &[1, 0, 0, 0, 2, 0, 0, 0],
             data_format: DataFormat::U32,
@@ -1456,7 +1457,7 @@ mod tests {
         assert!(matches!(v, EntryValue::U32Array(ref a) if a == &[1u32, 2]));
 
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             data: &[0xFF, 0xFF, 0xFF, 0xFF, 2, 0, 0, 0],
             data_format: DataFormat::I32,
@@ -1466,7 +1467,7 @@ mod tests {
         assert!(matches!(v, EntryValue::I32Array(ref a) if a == &[-1i32, 2]));
 
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             data: &[1, 2, 3],
             data_format: DataFormat::U8,
@@ -1477,7 +1478,7 @@ mod tests {
 
         // URational single + array.
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             data: &[1, 0, 0, 0, 2, 0, 0, 0],
             data_format: DataFormat::URational,
@@ -1489,7 +1490,7 @@ mod tests {
         );
 
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             data: &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0],
             data_format: DataFormat::URational,
@@ -1500,7 +1501,7 @@ mod tests {
 
         // IRational single + array.
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             data: &[0xFF, 0xFF, 0xFF, 0xFF, 2, 0, 0, 0],
             data_format: DataFormat::IRational,
@@ -1512,7 +1513,7 @@ mod tests {
         );
 
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             data: &[0xFF, 0xFF, 0xFF, 0xFF, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0],
             data_format: DataFormat::IRational,
@@ -1523,7 +1524,7 @@ mod tests {
 
         // Text path.
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             data: b"hello\0",
             data_format: DataFormat::Text,
@@ -1538,7 +1539,7 @@ mod tests {
         // Cover lines 136-141: data.is_empty() returns InvalidShape.
         use crate::error::EntryError;
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             data: &[],
             data_format: DataFormat::U16,
@@ -1553,7 +1554,7 @@ mod tests {
         // Hitting the fall-back branch in get_cstr (lines 858-861) by
         // routing invalid UTF-8 through the Text variant of parse().
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Little,
             // 0xFF is not valid UTF-8 alone.
             data: &[0xFFu8, b'a', 0],
@@ -1569,7 +1570,7 @@ mod tests {
         // Cover the big-endian arm (lines 891-898) and the Truncated error
         // (lines 883-887, 893) of TryFromBytes.
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Big,
             data: &[0, 1],
             data_format: DataFormat::U16,
@@ -1580,7 +1581,7 @@ mod tests {
 
         // Truncated.
         let entry = EntryData {
-            tag: 0,
+            tag: None,
             endian: Endianness::Big,
             data: &[0],
             data_format: DataFormat::U16,

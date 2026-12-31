@@ -243,6 +243,43 @@ fn crafted_big_and_little_endian_notes() {
 }
 
 #[test]
+fn standard_tag_semantics_do_not_apply_to_apple_codes() {
+    // Codes that are dates in the standard namespaces (ModifyDate,
+    // DateTimeOriginal, CreateDate) are plain values in an Apple note.
+    let note = apple_note(
+        &[
+            entry(0x0132, 4, 1, &42u32.to_be_bytes()),
+            ascii(0x9003, "UNRELATED"),
+            ascii(0x9004, "2025:01:01 12:00:00"),
+        ],
+        0,
+        true,
+    );
+    let expected = [
+        (0x0132, EntryValue::U32(42)),
+        (0x9003, EntryValue::Text("UNRELATED".into())),
+        (0x9004, EntryValue::Text("2025:01:01 12:00:00".into())),
+    ];
+
+    let iter = parse(tiff(&note));
+    let lazy: Vec<_> = apple_entries(iter.clone())
+        .into_iter()
+        .map(|(t, v)| (t.code(), v))
+        .collect();
+    assert_eq!(lazy, expected);
+
+    let exif: Exif = iter.into();
+    assert!(exif.errors().is_empty(), "{:?}", exif.errors());
+    for (code, value) in &expected {
+        assert_eq!(
+            exif.get_by_code_in(IfdIndex::MAIN, IfdKind::AppleMakerNote, *code),
+            Some(value),
+            "0x{code:04x}"
+        );
+    }
+}
+
+#[test]
 fn pointers_inside_the_note_are_not_followed() {
     // An `ExifOffset` code and a next-IFD link inside the note: both point
     // back at the note's IFD, and neither may be followed.
