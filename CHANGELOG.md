@@ -15,6 +15,10 @@
   (`Exif::get_by_code`) do not scan the new namespace. Offsets inside the
   note are relative to its start; sub-IFD pointers and next-IFD links
   inside it are not followed.
+- **Signed 32-bit arrays** — `SLONG` entries with more than one component
+  are now decoded as the new `EntryValue::I32Array` (with
+  `EntryValue::as_i32_slice()`) instead of being dropped with an
+  `InvalidShape` error. Apple's `AFPerformance` (`0x0023`) is one of them.
 
 ## nom-exif v3.8.4 (2026-12-31)
 

@@ -8,6 +8,9 @@ use nom_exif::*;
 
 const CONTENT_ID: &str = "242684F6-0839-44E0-8E39-A8FE43182C29";
 
+/// Entries in the maker note directories of `exif.heic` and `exif.avif`.
+const APPLE_ENTRIES: usize = 45;
+
 fn apple_entries(iter: ExifIter) -> Vec<(TagOrCode, EntryValue)> {
     iter.filter(|e| e.ifd_kind() == IfdKind::AppleMakerNote)
         .filter_map(|e| {
@@ -62,10 +65,32 @@ fn iphone_heic_and_avif() {
             Some("Apple")
         );
 
+        // `AFPerformance` (0x0023) holds two signed 32-bit integers.
+        assert_eq!(
+            exif.get_by_code_in(IfdIndex::MAIN, IfdKind::AppleMakerNote, 0x0023),
+            Some(&EntryValue::I32Array(vec![1070, 268435502]))
+        );
+
+        // The note's directory declares 45 entries; all of them decode, on
+        // both the eager and the lazy path.
+        let eager = exif
+            .entries()
+            .filter(|e| e.ifd_kind() == IfdKind::AppleMakerNote)
+            .count();
+        assert_eq!(eager, APPLE_ENTRIES, "{path}");
+        assert!(exif.errors().is_empty(), "{:?}", exif.errors());
+
         // Lazily, every entry of the note is in the Apple namespace, with
         // the raw code as its tag.
         let entries = apple_entries(read_exif_iter(path).unwrap());
-        assert!(entries.len() > 30, "{entries:?}");
+        assert_eq!(entries.len(), APPLE_ENTRIES, "{entries:?}");
+        assert_eq!(
+            read_exif_iter(path)
+                .unwrap()
+                .filter(|e| e.ifd_kind() == IfdKind::AppleMakerNote)
+                .count(),
+            APPLE_ENTRIES
+        );
         assert!(entries
             .iter()
             .any(|(t, v)| *t == TagOrCode::Unknown(0x0011) && v.as_str() == Some(CONTENT_ID)));
