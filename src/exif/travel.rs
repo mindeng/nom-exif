@@ -102,10 +102,21 @@ impl<'a> IfdHeaderTravel<'a> {
         let component_size = data_format.component_size();
 
         // get entry data
-        let size = components_num as usize * component_size;
+        let Some(size) = (components_num as usize).checked_mul(component_size) else {
+            tracing::warn!(
+                tag,
+                components_num,
+                component_size,
+                "IFD entry size overflow"
+            );
+            return nom::combinator::fail().parse(entry_data);
+        };
         let (data, data_offset) = if size > 4 {
             let start = self.get_data_pos(value_or_offset) as usize;
-            let end = start + size;
+            let Some(end) = start.checked_add(size) else {
+                tracing::warn!(tag, start, size, "IFD entry end offset overflow");
+                return nom::combinator::fail().parse(entry_data);
+            };
             tracing::debug!(
                 components_num,
                 size,
@@ -151,9 +162,8 @@ impl<'a> IfdHeaderTravel<'a> {
     }
 
     #[tracing::instrument(skip(self))]
-    fn parse_ifd_entry_header(&self, pos: u32) -> IResult<&[u8], Option<IfdHeaderTravel<'a>>> {
-        let (_, entry_data) =
-            nom::bytes::streaming::take(IFD_ENTRY_SIZE)(&self.data[pos as usize..])?;
+    fn parse_ifd_entry_header(&self, pos: usize) -> IResult<&[u8], Option<IfdHeaderTravel<'a>>> {
+        let (_, entry_data) = nom::bytes::streaming::take(IFD_ENTRY_SIZE)(&self.data[pos..])?;
 
         let (remain, entry) = self.parse_tag_entry_header(entry_data)?;
 
@@ -167,8 +177,11 @@ impl<'a> IfdHeaderTravel<'a> {
                 tracing::debug!(?offset, data_len = self.data.len(), "sub-ifd: {:?}", tag);
 
                 // Full fill bytes until sub-ifd header
-                let (_, _) =
-                    nom::bytes::streaming::take(offset as usize - remain.len() + 2)(self.data)?;
+                let Some(needed_len) = (offset as usize).checked_add(2) else {
+                    tracing::warn!(?offset, "sub-IFD offset overflow");
+                    return nom::combinator::fail().parse(entry_data);
+                };
+                let (_, _) = nom::bytes::streaming::take(needed_len)(self.data)?;
 
                 let sub_ifd = IfdHeaderTravel::new(self.data, offset as usize, tag, self.endian);
                 return Ok((remain, Some(sub_ifd)));
@@ -209,7 +222,7 @@ impl<'a> IfdHeaderTravel<'a> {
             if pos >= self.data.len() {
                 break;
             }
-            let (_, sub_ifd) = self.parse_ifd_entry_header(pos as u32).map_err(|e| {
+            let (_, sub_ifd) = self.parse_ifd_entry_header(pos).map_err(|e| {
                 ifd_parse_error(e, MalformedKind::IfdEntry, "parse ifd entry header failed")
             })?;
             pos += IFD_ENTRY_SIZE;
@@ -389,5 +402,31 @@ mod tests {
         let data = ifd(&[entry(EXIF_OFFSET_TAG, 4 /* LONG */, 1, 0)]);
         let mut t = IfdHeaderTravel::new(&data, 0, 0u16.into(), Endianness::Little);
         t.travel_ifd(0).unwrap();
+    }
+
+    #[test]
+    fn travel_extreme_entry_size_and_offset_do_not_panic() {
+        for e in [
+            entry(0x010F, 5, u32::MAX, u32::MAX), // URational * u32::MAX
+            entry(0x010F, 2, 8, u32::MAX),        // ASCII * 8 at offset u32::MAX
+            entry(0x8769, 4, 1, u32::MAX),        // ExifOffset = u32::MAX
+        ] {
+            let data = ifd(&[e]);
+            let mut t = IfdHeaderTravel::new(&data, 0, 0u16.into(), Endianness::Little);
+            let err = t.travel_ifd(0).unwrap_err();
+            #[cfg(target_pointer_width = "32")]
+            assert!(
+                matches!(
+                    err,
+                    ParsingError::Failed {
+                        kind: MalformedKind::IfdEntry,
+                        ..
+                    }
+                ),
+                "got: {err:?}"
+            );
+            #[cfg(target_pointer_width = "64")]
+            assert!(matches!(err, ParsingError::Need(_)), "got: {err:?}");
+        }
     }
 }

@@ -902,18 +902,35 @@ impl IfdIter {
         let component_size = data_format.component_size();
 
         // get entry data
-        let size = components_num as usize * component_size;
+        let Some(size) = (components_num as usize).checked_mul(component_size) else {
+            let start = self.get_data_pos(value_or_offset);
+            tracing::warn!(
+                "entry size overflow, tag: {:04x} components_num: {} component_size: {}",
+                tag,
+                components_num,
+                component_size,
+            );
+            return (
+                tag,
+                IfdEntry::Err(EntryError::Truncated {
+                    needed: usize::MAX,
+                    available: self.input.len().saturating_sub(start),
+                }),
+            );
+        };
         let data = if size <= 4 {
             &entry_data[8..8 + size] // Safe-slice
         } else {
             let start = self.get_data_pos(value_or_offset);
-            let end = start + size;
-            let Some(data) = self.input.slice_checked(start..end) else {
+            let Some(data) = start
+                .checked_add(size)
+                .and_then(|end| self.input.slice_checked(start..end))
+            else {
                 tracing::warn!(
-                    "entry data overflow, tag: {:04x} start: {:08x} end: {:08x} ifd data len {:08x}",
+                    "entry data overflow, tag: {:04x} start: {:08x} size: {:08x} ifd data len {:08x}",
                     tag,
                     start,
-                    end,
+                    size,
                     self.input.len(),
                 );
                 return (
@@ -1017,10 +1034,10 @@ impl IfdIter {
                 // zero-padding sentinel that terminates IFD iteration.
                 break;
             }
-            let slot = match ExifTag::from_code(tag) {
-                Some(ExifTag::OffsetTime) => &mut tz.modify,
-                Some(ExifTag::OffsetTimeOriginal) => &mut tz.original,
-                Some(ExifTag::OffsetTimeDigitized) => &mut tz.digitized,
+            let slot = match tag {
+                t if t == ExifTag::OffsetTime.code() => &mut tz.modify,
+                t if t == ExifTag::OffsetTimeOriginal.code() => &mut tz.original,
+                t if t == ExifTag::OffsetTimeDigitized.code() => &mut tz.digitized,
                 _ => continue,
             };
             if slot.is_none() {
@@ -1755,92 +1772,184 @@ mod tests {
         block0.extend(b"Primary\0");
         assert_eq!(block0.len(), 34);
 
-        // Additional block: IFD0 -> ExifOffset (38) + GPSInfo (64).
-        let mut block1 = b"II*\0\x08\0\0\0".to_vec();
-        block1.extend(2u16.to_le_bytes());
-        block1.extend(ExifOffset.code().to_le_bytes());
-        block1.extend(4u16.to_le_bytes());
-        block1.extend(1u32.to_le_bytes());
-        block1.extend(38u32.to_le_bytes());
-        block1.extend(GPSInfo.code().to_le_bytes());
-        block1.extend(4u16.to_le_bytes());
-        block1.extend(1u32.to_le_bytes());
-        block1.extend(64u32.to_le_bytes());
-        block1.extend(0u32.to_le_bytes()); // next IFD
+        // Additional block (big-endian): IFD0 -> ExifOffset (38) + GPSInfo (64).
+        // Using big-endian (`MM`) here also ensures `tiff_header` endianness is
+        // synced on `load_next_block` and restored on `rewind`/`clone_rewound`.
+        let mut block1 = b"MM\0*\0\0\0\x08".to_vec();
+        block1.extend(2u16.to_be_bytes());
+        block1.extend(ExifOffset.code().to_be_bytes());
+        block1.extend(4u16.to_be_bytes());
+        block1.extend(1u32.to_be_bytes());
+        block1.extend(38u32.to_be_bytes());
+        block1.extend(GPSInfo.code().to_be_bytes());
+        block1.extend(4u16.to_be_bytes());
+        block1.extend(1u32.to_be_bytes());
+        block1.extend(64u32.to_be_bytes());
+        block1.extend(0u32.to_be_bytes()); // next IFD
         assert_eq!(block1.len(), 38);
 
         // Exif sub-IFD at 38 with OffsetTimeOriginal = "+05:00\0" at 56.
-        block1.extend(1u16.to_le_bytes());
-        block1.extend(OffsetTimeOriginal.code().to_le_bytes());
-        block1.extend(2u16.to_le_bytes());
-        block1.extend(7u32.to_le_bytes());
-        block1.extend(56u32.to_le_bytes());
-        block1.extend(0u32.to_le_bytes()); // next IFD
+        block1.extend(1u16.to_be_bytes());
+        block1.extend(OffsetTimeOriginal.code().to_be_bytes());
+        block1.extend(2u16.to_be_bytes());
+        block1.extend(7u32.to_be_bytes());
+        block1.extend(56u32.to_be_bytes());
+        block1.extend(0u32.to_be_bytes()); // next IFD
         assert_eq!(block1.len(), 56);
         block1.extend(b"+05:00\0\0");
         assert_eq!(block1.len(), 64);
 
         // GPS sub-IFD at 64: 4 entries -> rationals at 118 and 142.
-        block1.extend(4u16.to_le_bytes());
-        block1.extend(GPSLatitudeRef.code().to_le_bytes());
-        block1.extend(2u16.to_le_bytes());
-        block1.extend(2u32.to_le_bytes());
+        block1.extend(4u16.to_be_bytes());
+        block1.extend(GPSLatitudeRef.code().to_be_bytes());
+        block1.extend(2u16.to_be_bytes());
+        block1.extend(2u32.to_be_bytes());
         block1.extend(b"N\0\0\0");
-        block1.extend(GPSLatitude.code().to_le_bytes());
-        block1.extend(5u16.to_le_bytes());
-        block1.extend(3u32.to_le_bytes());
-        block1.extend(118u32.to_le_bytes());
-        block1.extend(GPSLongitudeRef.code().to_le_bytes());
-        block1.extend(2u16.to_le_bytes());
-        block1.extend(2u32.to_le_bytes());
+        block1.extend(GPSLatitude.code().to_be_bytes());
+        block1.extend(5u16.to_be_bytes());
+        block1.extend(3u32.to_be_bytes());
+        block1.extend(118u32.to_be_bytes());
+        block1.extend(GPSLongitudeRef.code().to_be_bytes());
+        block1.extend(2u16.to_be_bytes());
+        block1.extend(2u32.to_be_bytes());
         block1.extend(b"E\0\0\0");
-        block1.extend(GPSLongitude.code().to_le_bytes());
-        block1.extend(5u16.to_le_bytes());
-        block1.extend(3u32.to_le_bytes());
-        block1.extend(142u32.to_le_bytes());
-        block1.extend(0u32.to_le_bytes()); // next IFD
+        block1.extend(GPSLongitude.code().to_be_bytes());
+        block1.extend(5u16.to_be_bytes());
+        block1.extend(3u32.to_be_bytes());
+        block1.extend(142u32.to_be_bytes());
+        block1.extend(0u32.to_be_bytes()); // next IFD
         assert_eq!(block1.len(), 118);
 
         for (n, d) in [(10u32, 1u32), (20, 1), (30, 1), (40, 1), (50, 1), (0, 1)] {
-            block1.extend(n.to_le_bytes());
-            block1.extend(d.to_le_bytes());
+            block1.extend(n.to_be_bytes());
+            block1.extend(d.to_be_bytes());
         }
 
         let mut iter = input_into_iter(block0, None).unwrap();
         iter.add_tiff_block("CMT2".into(), bytes::Bytes::from(block1), None);
 
+        let expected_lat = LatLng {
+            degrees: URational::new(10, 1),
+            minutes: URational::new(20, 1),
+            seconds: URational::new(30, 1),
+        };
+        let expected_lon = LatLng {
+            degrees: URational::new(40, 1),
+            minutes: URational::new(50, 1),
+            seconds: URational::new(0, 1),
+        };
+
         let gps = iter.parse_gps().unwrap().unwrap();
         assert_eq!(gps.latitude_ref, LatRef::North);
         assert_eq!(gps.longitude_ref, LonRef::East);
-        assert_eq!(
-            gps.latitude,
-            LatLng {
-                degrees: URational::new(10, 1),
-                minutes: URational::new(20, 1),
-                seconds: URational::new(30, 1),
-            }
-        );
-        assert_eq!(
-            gps.longitude,
-            LatLng {
-                degrees: URational::new(40, 1),
-                minutes: URational::new(50, 1),
-                seconds: URational::new(0, 1),
-            }
-        );
+        assert_eq!(gps.latitude, expected_lat);
+        assert_eq!(gps.longitude, expected_lon);
 
         // Exhaust iterator so Block 1 becomes the active block.
         assert!(iter.by_ref().count() > 0);
+        assert_eq!(iter.tiff_header.endian, nom::number::Endianness::Big);
         assert_eq!(
             iter.tz.for_tag(DateTimeOriginal.code()),
             &Some("+05:00".to_string())
         );
 
-        // Rewinding restores primary block's tz and entries.
+        // Calling parse_gps() after exhaustion still recovers Block 0 then Block 1.
+        let gps_after = iter.parse_gps().unwrap().unwrap();
+        assert_eq!(gps_after.latitude, expected_lat);
+        assert_eq!(gps_after.longitude, expected_lon);
+
+        // Rewinding restores primary block's endianness, tz, and entries.
         iter.rewind();
+        assert_eq!(iter.tiff_header.endian, nom::number::Endianness::Little);
         assert_eq!(iter.tz.for_tag(DateTimeOriginal.code()), &None);
         let first = iter.next().unwrap();
         assert_eq!(first.tag().tag(), Some(Make));
         assert_eq!(first.value().and_then(|v| v.as_str()), Some("Primary"));
+    }
+
+    #[test]
+    fn find_tz_offsets_stops_at_zero_tag_sentinel() {
+        use crate::ExifTag::*;
+        const DATE: &[u8] = b"2025:07:01 12:00:00\0";
+
+        let mut buf = b"II*\0\x08\0\0\0".to_vec();
+        // IFD0 at 8: ModifyDate + ExifOffset(58).
+        buf.extend(2u16.to_le_bytes());
+        buf.extend(ModifyDate.code().to_le_bytes());
+        buf.extend(2u16.to_le_bytes());
+        buf.extend((DATE.len() as u32).to_le_bytes());
+        buf.extend(38u32.to_le_bytes());
+        buf.extend(ExifOffset.code().to_le_bytes());
+        buf.extend(4u16.to_le_bytes());
+        buf.extend(1u32.to_le_bytes());
+        buf.extend(58u32.to_le_bytes());
+        buf.extend(0u32.to_le_bytes()); // next IFD
+        assert_eq!(buf.len(), 38);
+        buf.extend(DATE);
+        assert_eq!(buf.len(), 58);
+
+        // Exif sub-IFD at 58: DateTimeOriginal, zero sentinel, OffsetTimeOriginal.
+        buf.extend(3u16.to_le_bytes());
+        buf.extend(DateTimeOriginal.code().to_le_bytes());
+        buf.extend(2u16.to_le_bytes());
+        buf.extend((DATE.len() as u32).to_le_bytes());
+        buf.extend(100u32.to_le_bytes());
+        buf.extend([0u8; 12]); // tag == 0 sentinel
+        buf.extend(OffsetTimeOriginal.code().to_le_bytes());
+        buf.extend(2u16.to_le_bytes());
+        buf.extend(7u32.to_le_bytes());
+        buf.extend(120u32.to_le_bytes());
+        buf.extend(0u32.to_le_bytes()); // next IFD
+        assert_eq!(buf.len(), 100);
+        buf.extend(DATE);
+        assert_eq!(buf.len(), 120);
+        buf.extend(b"+02:00\0");
+
+        let iter = input_into_iter(buf, None).unwrap();
+        assert_eq!(iter.tz.for_tag(DateTimeOriginal.code()), &None);
+        let exif: Exif = iter.into();
+        let date = exif.get(DateTimeOriginal).unwrap().as_datetime().unwrap();
+        assert!(date.aware().is_none());
+    }
+
+    #[test]
+    fn parse_entry_overflow_returns_truncated_error() {
+        use crate::error::EntryError;
+        use crate::exif::exif_iter::{IfdEntry, IfdIter};
+        use crate::ExifTag::Make;
+
+        for (data_format, components_num, value_or_offset, expect_available) in [
+            (5u16 /* URational, 8B */, u32::MAX, u32::MAX, 0usize),
+            (5u16 /* URational, 8B */, u32::MAX, 0u32, 26usize),
+            (2u16 /* ASCII, 1B */, 8u32, u32::MAX, 0usize),
+        ] {
+            let mut buf = b"II*\0\x08\0\0\0".to_vec();
+            buf.extend(1u16.to_le_bytes());
+            buf.extend(Make.code().to_le_bytes());
+            buf.extend(data_format.to_le_bytes());
+            buf.extend(components_num.to_le_bytes());
+            buf.extend(value_or_offset.to_le_bytes());
+            buf.extend(0u32.to_le_bytes()); // next IFD
+            assert_eq!(buf.len(), 26);
+
+            let bytes = bytes::Bytes::from(buf.clone());
+            let (_, header) = crate::exif::exif_exif::TiffHeader::parse(&bytes).unwrap();
+            let mut ifd =
+                IfdIter::try_new(0, bytes, header, 8, super::TzOffsets::default()).unwrap();
+            match ifd.next() {
+                Some((_, IfdEntry::Err(EntryError::Truncated { needed, available }))) => {
+                    assert_eq!(available, expect_available);
+                    if data_format == 2 {
+                        assert_eq!(needed, 8);
+                    }
+                }
+                other => {
+                    panic!("expected EntryError::Truncated for ({data_format}, {components_num}, {value_or_offset}), got {other:?}")
+                }
+            }
+
+            let exif: Exif = input_into_iter(buf, None).unwrap().into();
+            assert!(exif.get(Make).is_none());
+        }
     }
 }
