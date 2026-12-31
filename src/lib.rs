@@ -174,8 +174,8 @@ pub use parser_async::AsyncMediaSource;
 pub use exif::gps::{Altitude, LatRef, LonRef, Speed, SpeedUnit};
 pub use exif::png_text::PngTextChunks;
 pub use exif::{
-    Exif, ExifEntry, ExifEntryRef, ExifIter, ExifIterEntry, ExifTag, GPSInfo, IfdIndex, IfdKind,
-    LatLng, TagOrCode,
+    AppleTag, Exif, ExifEntry, ExifEntryRef, ExifIter, ExifIterEntry, ExifTag, GPSInfo, IfdIndex,
+    IfdKind, LatLng, TagOrCode,
 };
 pub use image_metadata::{ExifRepr, ImageFormatMetadata, ImageMetadata};
 pub use values::{EntryValue, ExifDateTime, IRational, Rational, URational};

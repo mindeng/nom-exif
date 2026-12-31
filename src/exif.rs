@@ -6,6 +6,7 @@ use crate::parser::{BufParser, ParsingState, ShareBuf};
 use crate::raf::RafInfo;
 use crate::slice::SubsliceRange;
 use crate::{cr3, heif, jpeg, MediaParser};
+pub use apple::AppleTag;
 pub use exif_exif::Exif;
 use exif_exif::TIFF_HEADER_LEN;
 use exif_iter::input_into_iter;
@@ -20,6 +21,7 @@ pub(crate) mod ifd;
 pub(crate) use exif_exif::{check_exif_header, check_exif_header2, TiffHeader};
 pub(crate) use travel::IfdHeaderTravel;
 
+mod apple;
 mod exif_exif;
 mod exif_iter;
 pub mod gps;

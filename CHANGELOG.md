@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Apple maker notes** — the IFD inside the `MakerNote` of iPhone/iPad
+  photos (`Apple iOS` signature) is now parsed, and its entries are yielded
+  in the new `IfdKind::AppleMakerNote` namespace (lazy and eager paths,
+  `ifd()` = the main image). The new `AppleTag` enum names well-known tags
+  such as `ContentIdentifier` (`0x0011`, which pairs a Live Photo's still
+  image with its video), `BurstUuid` and `PhotoIdentifier`, and
+  `Exif::get_apple(AppleTag)` looks one up. The `MakerNote` entry itself is
+  still yielded with its raw bytes, and code-only lookups
+  (`Exif::get_by_code`) do not scan the new namespace. Offsets inside the
+  note are relative to its start; sub-IFD pointers and next-IFD links
+  inside it are not followed.
+
 ## nom-exif v3.8.4 (2026-12-31)
 
 ### Fixed

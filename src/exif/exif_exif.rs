@@ -5,7 +5,8 @@ use nom::{
 };
 
 use crate::{
-    EntryValue, ExifEntry, ExifEntryRef, ExifIter, ExifTag, GPSInfo, IfdIndex, IfdKind, TagOrCode,
+    AppleTag, EntryValue, ExifEntry, ExifEntryRef, ExifIter, ExifTag, GPSInfo, IfdIndex, IfdKind,
+    TagOrCode,
 };
 
 use super::ifd::ParsedImageFileDirectory;
@@ -119,6 +120,29 @@ impl Exif {
         self.ifds
             .get(ifd.as_usize())
             .and_then(|d| d.get(kind, code))
+    }
+
+    /// Get the value of an Apple maker note `tag` of the main image (iPhone
+    /// and iPad photos), e.g. the Live Photo
+    /// [`AppleTag::ContentIdentifier`].
+    ///
+    /// Same as `get_by_code_in(IfdIndex::MAIN, IfdKind::AppleMakerNote,
+    /// tag.code())`.
+    ///
+    /// ```rust
+    /// use nom_exif::*;
+    ///
+    /// fn main() -> Result<()> {
+    ///     let exif = read_exif("./testdata/exif.heic")?;
+    ///     assert_eq!(
+    ///         exif.get_apple(AppleTag::ContentIdentifier).and_then(|v| v.as_str()),
+    ///         Some("242684F6-0839-44E0-8E39-A8FE43182C29")
+    ///     );
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn get_apple(&self, tag: AppleTag) -> Option<&EntryValue> {
+        self.get_by_code_in(IfdIndex::MAIN, IfdKind::AppleMakerNote, tag.code())
     }
 
     /// Iterate every parsed entry in every IFD, carrying the IFD *namespace*
