@@ -1011,6 +1011,9 @@ impl IfdIter {
                     .filter(|x| is_valid_tz_str(x))
                     .map(|x| x.to_owned());
             }
+            if tz.modify.is_some() && tz.original.is_some() && tz.digitized.is_some() {
+                break;
+            }
         }
         tz
     }
@@ -1588,6 +1591,8 @@ mod tests {
         ["+01:00", "+02:00", "+02:00"]; "no digitized offset")]
     #[test_case(&[("OffsetTimeOriginal", "+02:00"), ("OffsetTimeDigitized", "+03:00")],
         ["+02:00", "+02:00", "+03:00"]; "no modify offset")]
+    #[test_case(&[("OffsetTime", "+01:00"), ("OffsetTimeDigitized", "+03:00")],
+        ["+01:00", "+03:00", "+03:00"]; "no original offset")]
     #[test_case(&[("OffsetTimeOriginal", "+02:00")],
         ["+02:00", "+02:00", "+02:00"]; "only original offset")]
     #[test_case(&[("OffsetTime", "+01:00")],
