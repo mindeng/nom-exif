@@ -1,5 +1,27 @@
 # Changelog
 
+## nom-exif v3.8.4 (2026-12-31)
+
+### Fixed
+
+- **EXIF date offsets** — `ModifyDate`, `DateTimeOriginal`, and `CreateDate`
+  now use `OffsetTime`, `OffsetTimeOriginal`, and `OffsetTimeDigitized`,
+  respectively. If a matching offset is missing or invalid, the parser
+  falls back to another valid offset when available.
+  Thanks @conorbronsdon for [#75](https://github.com/mindeng/nom-exif/pull/75).
+- **Canon CR3** — both synchronous and async parsers now read time zone
+  offsets from CMT2 and apply them to dates in CMT1 and CMT2.
+  `ExifIter::rewind()` and `clone_rewound()` return to the primary block,
+  and GPS parsing uses the bytes and byte order of the block containing
+  the GPS pointer.
+- **32-bit TIFF parsing** — the parser checks IFD entry sizes and offsets
+  for arithmetic overflow when reading malformed metadata.
+
+### Performance
+
+- The time zone scan skips unrelated EXIF values and stops once it finds
+  all three valid offsets. `ExifIter` also stores less duplicate state.
+
 ## nom-exif v3.8.3 (2026-12-29)
 
 ### Fixed
