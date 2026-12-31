@@ -1000,28 +1000,40 @@ impl IfdIter {
 
     pub fn find_tz_offsets(&self) -> TzOffsets {
         let mut tz = TzOffsets::default();
-        let Some(iter) = self.find_exif_iter() else {
+        let Some(exif_ifd) = self.find_exif_iter() else {
             return tz;
         };
-        for entry in iter {
-            let Some(tag) = entry.0 else {
-                continue;
+        let endian = exif_ifd.header.endian;
+        for i in 0..exif_ifd.entry_num {
+            let pos = exif_ifd.pos + i as usize * IFD_ENTRY_SIZE;
+            let Some(entry_data) = exif_ifd.input.slice_checked(pos..pos + IFD_ENTRY_SIZE) else {
+                break;
             };
-            let slot = match tag.tag() {
+            let Ok((_, tag)) = complete::u16::<_, nom::error::Error<_>>(endian)(entry_data) else {
+                break;
+            };
+            if tag == 0 {
+                // Matches `parse_tag_entry`: tag 0 outside GPS sub-IFD is a
+                // zero-padding sentinel that terminates IFD iteration.
+                break;
+            }
+            let slot = match ExifTag::from_code(tag) {
                 Some(ExifTag::OffsetTime) => &mut tz.modify,
                 Some(ExifTag::OffsetTimeOriginal) => &mut tz.original,
                 Some(ExifTag::OffsetTimeDigitized) => &mut tz.digitized,
                 _ => continue,
             };
             if slot.is_none() {
+                let Some((_, entry)) = exif_ifd.parse_tag_entry(entry_data) else {
+                    break;
+                };
                 *slot = entry
-                    .1
                     .as_str()
                     .filter(|x| is_valid_tz_str(x))
                     .map(|x| x.to_owned());
-            }
-            if tz.modify.is_some() && tz.original.is_some() && tz.digitized.is_some() {
-                break;
+                if tz.modify.is_some() && tz.original.is_some() && tz.digitized.is_some() {
+                    break;
+                }
             }
         }
         tz
@@ -1596,6 +1608,10 @@ mod tests {
     // "" means that the date has no time zone.
     #[test_case(&[("OffsetTime", "+01:00"), ("OffsetTimeOriginal", "+02:00"), ("OffsetTimeDigitized", "+03:00")],
         ["+01:00", "+02:00", "+03:00"]; "own offsets")]
+    #[test_case(&[("OffsetTime", "+01:00"), ("OffsetTimeOriginal", "+02:00"), ("OffsetTimeDigitized", "+03:00"), ("OffsetTime", "+04:00")],
+        ["+01:00", "+02:00", "+03:00"]; "early break before trailing duplicate")]
+    #[test_case(&[("OffsetTime", "-05:00"), ("OffsetTimeOriginal", "+05:30"), ("OffsetTimeDigitized", "-03:30")],
+        ["-05:00", "+05:30", "-03:30"]; "negative and half-hour offsets")]
     #[test_case(&[("OffsetTime", "+01:00"), ("OffsetTimeOriginal", "+02:00")],
         ["+01:00", "+02:00", "+02:00"]; "no digitized offset")]
     #[test_case(&[("OffsetTimeOriginal", "+02:00"), ("OffsetTimeDigitized", "+03:00")],
