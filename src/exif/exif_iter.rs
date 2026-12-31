@@ -274,6 +274,7 @@ pub struct ExifIter {
     input: Bytes,
     tiff_header: TiffHeader,
     tz: TzOffsets,
+    primary_ifd0: IfdIter,
     ifd0: IfdIter,
 
     // Iterating status
@@ -325,6 +326,7 @@ impl ExifIter {
             input,
             tiff_header,
             tz,
+            primary_ifd0: ifd0.clone(),
             ifd0,
             ifds,
             visited_offsets: HashSet::new(),
@@ -339,12 +341,13 @@ impl ExifIter {
     ///
     /// Cheap: `ExifIter` shares its underlying `bytes::Bytes` via refcount.
     pub fn clone_rewound(&self) -> Self {
-        let ifd0 = self.ifd0.clone_and_rewind();
+        let ifd0 = self.primary_ifd0.clone_and_rewind();
         let ifds = vec![ifd0.clone()];
         Self {
-            input: self.input.clone(),
-            tiff_header: self.tiff_header.clone(),
-            tz: self.tz.clone(),
+            input: ifd0.input.clone(),
+            tiff_header: ifd0.header.clone(),
+            tz: ifd0.tz.clone(),
+            primary_ifd0: ifd0.clone(),
             ifd0,
             ifds,
             visited_offsets: HashSet::new(),
@@ -358,7 +361,10 @@ impl ExifIter {
     /// Reset iteration to the first entry (in-place). After this call,
     /// `next()` yields entries starting from IFD0 entry 0 again.
     pub fn rewind(&mut self) {
-        let ifd0 = self.ifd0.clone_and_rewind();
+        let ifd0 = self.primary_ifd0.clone_and_rewind();
+        self.input = ifd0.input.clone();
+        self.tiff_header = ifd0.header.clone();
+        self.tz = ifd0.tz.clone();
         self.ifds = vec![ifd0.clone()];
         self.ifd0 = ifd0;
         self.visited_offsets.clear();
@@ -577,7 +583,10 @@ impl ExifIter {
         // Try to create an ExifIter for this block
         match input_into_iter(block_data, header) {
             Ok(iter) => {
-                // Update our state with the new block's data
+                // Update our active block state without overwriting primary_ifd0.
+                self.input = iter.input;
+                self.tiff_header = iter.tiff_header;
+                self.tz = iter.tz;
                 self.ifd0 = iter.ifd0;
                 self.ifds = vec![self.ifd0.clone()];
                 self.visited_offsets.clear();
@@ -1672,5 +1681,150 @@ mod tests {
         for e in thumb {
             assert_eq!(e.ifd_kind(), IfdKind::Tiff, "entry {:?}", e.tag());
         }
+    }
+
+    #[test]
+    fn cr3_rewind_and_clone_rewound_preserve_primary_block() {
+        use crate::{ExifIter, ExifTag, MediaParser, MediaSource};
+        let mut parser = MediaParser::new();
+        let ms = MediaSource::open("./testdata/canon-r6.cr3").unwrap();
+        let mut iter: ExifIter = parser.parse_exif(ms).unwrap();
+
+        let collect_entries = |it: ExifIter| {
+            it.map(|e| (e.tag().code(), e.value().map(|v| v.to_string())))
+                .collect::<Vec<_>>()
+        };
+
+        let first = collect_entries(iter.clone_rewound());
+        // Exhaust `iter` so `load_next_block` advances into CMT2.
+        let consumed: Vec<_> = iter
+            .by_ref()
+            .map(|e| (e.tag().code(), e.value().map(|v| v.to_string())))
+            .collect();
+        assert_eq!(consumed, first);
+        assert!(
+            first.iter().any(|(c, _)| *c == ExifTag::Make.code()),
+            "expected CMT1 tag Make"
+        );
+        assert!(
+            first
+                .iter()
+                .any(|(c, _)| *c == ExifTag::DateTimeOriginal.code()),
+            "expected CMT2 tag DateTimeOriginal"
+        );
+
+        let after_clone = collect_entries(iter.clone_rewound());
+        assert_eq!(after_clone, first);
+
+        iter.rewind();
+        let after_rewind = collect_entries(iter);
+        assert_eq!(after_rewind, first);
+    }
+
+    #[test]
+    fn additional_block_syncs_tz_and_gps_buffer() {
+        use crate::exif::gps::{LatLng, LatRef, LonRef};
+        use crate::values::URational;
+        use crate::ExifTag::*;
+
+        // Primary block (34 bytes): intentionally shorter than Block 1's GPS
+        // sub-IFD offset (64) so reading Block 0 with Block 1's offset fails.
+        let mut block0 = b"II*\0\x08\0\0\0".to_vec();
+        block0.extend(1u16.to_le_bytes());
+        block0.extend(Make.code().to_le_bytes());
+        block0.extend(2u16.to_le_bytes()); // ASCII
+        block0.extend(8u32.to_le_bytes()); // "Primary\0"
+        block0.extend(26u32.to_le_bytes());
+        block0.extend(0u32.to_le_bytes()); // next IFD
+        block0.extend(b"Primary\0");
+        assert_eq!(block0.len(), 34);
+
+        // Additional block: IFD0 -> ExifOffset (38) + GPSInfo (64).
+        let mut block1 = b"II*\0\x08\0\0\0".to_vec();
+        block1.extend(2u16.to_le_bytes());
+        block1.extend(ExifOffset.code().to_le_bytes());
+        block1.extend(4u16.to_le_bytes());
+        block1.extend(1u32.to_le_bytes());
+        block1.extend(38u32.to_le_bytes());
+        block1.extend(GPSInfo.code().to_le_bytes());
+        block1.extend(4u16.to_le_bytes());
+        block1.extend(1u32.to_le_bytes());
+        block1.extend(64u32.to_le_bytes());
+        block1.extend(0u32.to_le_bytes()); // next IFD
+        assert_eq!(block1.len(), 38);
+
+        // Exif sub-IFD at 38 with OffsetTimeOriginal = "+05:00\0" at 56.
+        block1.extend(1u16.to_le_bytes());
+        block1.extend(OffsetTimeOriginal.code().to_le_bytes());
+        block1.extend(2u16.to_le_bytes());
+        block1.extend(7u32.to_le_bytes());
+        block1.extend(56u32.to_le_bytes());
+        block1.extend(0u32.to_le_bytes()); // next IFD
+        assert_eq!(block1.len(), 56);
+        block1.extend(b"+05:00\0\0");
+        assert_eq!(block1.len(), 64);
+
+        // GPS sub-IFD at 64: 4 entries -> rationals at 118 and 142.
+        block1.extend(4u16.to_le_bytes());
+        block1.extend(GPSLatitudeRef.code().to_le_bytes());
+        block1.extend(2u16.to_le_bytes());
+        block1.extend(2u32.to_le_bytes());
+        block1.extend(b"N\0\0\0");
+        block1.extend(GPSLatitude.code().to_le_bytes());
+        block1.extend(5u16.to_le_bytes());
+        block1.extend(3u32.to_le_bytes());
+        block1.extend(118u32.to_le_bytes());
+        block1.extend(GPSLongitudeRef.code().to_le_bytes());
+        block1.extend(2u16.to_le_bytes());
+        block1.extend(2u32.to_le_bytes());
+        block1.extend(b"E\0\0\0");
+        block1.extend(GPSLongitude.code().to_le_bytes());
+        block1.extend(5u16.to_le_bytes());
+        block1.extend(3u32.to_le_bytes());
+        block1.extend(142u32.to_le_bytes());
+        block1.extend(0u32.to_le_bytes()); // next IFD
+        assert_eq!(block1.len(), 118);
+
+        for (n, d) in [(10u32, 1u32), (20, 1), (30, 1), (40, 1), (50, 1), (0, 1)] {
+            block1.extend(n.to_le_bytes());
+            block1.extend(d.to_le_bytes());
+        }
+
+        let mut iter = input_into_iter(block0, None).unwrap();
+        iter.add_tiff_block("CMT2".into(), bytes::Bytes::from(block1), None);
+
+        let gps = iter.parse_gps().unwrap().unwrap();
+        assert_eq!(gps.latitude_ref, LatRef::North);
+        assert_eq!(gps.longitude_ref, LonRef::East);
+        assert_eq!(
+            gps.latitude,
+            LatLng {
+                degrees: URational::new(10, 1),
+                minutes: URational::new(20, 1),
+                seconds: URational::new(30, 1),
+            }
+        );
+        assert_eq!(
+            gps.longitude,
+            LatLng {
+                degrees: URational::new(40, 1),
+                minutes: URational::new(50, 1),
+                seconds: URational::new(0, 1),
+            }
+        );
+
+        // Exhaust iterator so Block 1 becomes the active block.
+        assert!(iter.by_ref().count() > 0);
+        assert_eq!(
+            iter.tz.for_tag(DateTimeOriginal.code()),
+            &Some("+05:00".to_string())
+        );
+
+        // Rewinding restores primary block's tz and entries.
+        iter.rewind();
+        assert_eq!(iter.tz.for_tag(DateTimeOriginal.code()), &None);
+        let first = iter.next().unwrap();
+        assert_eq!(first.tag().tag(), Some(Make));
+        assert_eq!(first.value().and_then(|v| v.as_str()), Some("Primary"));
     }
 }
