@@ -20,6 +20,13 @@
   `EntryValue::as_i32_slice()`) instead of being dropped with an
   `InvalidShape` error. Apple's `AFPerformance` (`0x0023`) is one of them.
 
+### Fixed
+
+- **Tag semantics per IFD namespace** — value decoding resolves the tag in
+  the entry's own IFD namespace, so date parsing applies only to the real
+  `ModifyDate`, `DateTimeOriginal` and `CreateDate` tags. A vendor or GPS
+  code that shares their number is decoded by its data format.
+
 ## nom-exif v3.8.4 (2026-12-31)
 
 ### Fixed

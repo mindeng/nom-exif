@@ -937,9 +937,12 @@ impl IfdIter {
             }
         }
 
+        // Resolve in this IFD's namespace so a vendor code that collides with
+        // a standard one (e.g. 0x9003 in an Apple maker note) is not parsed
+        // as that standard tag.
         let entry = EntryData {
             endian: self.header.endian,
-            tag,
+            tag: ExifTag::from_code_in(self.kind, tag),
             data,
             data_format,
             components_num,
