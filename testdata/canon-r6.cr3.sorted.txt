@@ -2,9 +2,9 @@ ApertureValue » 196608/65536 (3.0000)
 CameraSerialNumber » 072021007989
 ColorSpace » 1
 Copyright » Copyright 2025 Roland Dreier - CC BY-SA
-CreateDate » 2025-09-06 20:24:47
+CreateDate » 2025-09-06T20:24:47-08:00
 CustomRendered » 0
-DateTimeOriginal » 2025-09-06 20:24:47
+DateTimeOriginal » 2025-09-06T20:24:47-08:00
 ExifImageHeight » 3648
 ExifImageWidth » 5472
 ExifVersion » "0231"
@@ -28,7 +28,7 @@ LensSpecification » URationalArray[100/1 (100.0000), 100/1 (100.0000), 0/1 (0.0
 Make » Canon
 MeteringMode » 5
 Model » Canon EOS R6
-ModifyDate » 2025-09-06 20:24:47
+ModifyDate » 2025-09-06T20:24:47-08:00
 OffsetTime » -08:00
 OffsetTimeOriginal » -08:00
 Orientation » 1

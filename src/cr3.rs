@@ -162,6 +162,76 @@ mod tests {
         assert_eq!(sorted_exif_entries(&exif).join("\n"), expect.trim());
     }
 
+    fn assert_cr3_dates(iter: crate::ExifIter, expected: [&str; 3]) {
+        use crate::ExifTag::{CreateDate, DateTimeOriginal, ModifyDate};
+        let exif: crate::Exif = iter.into();
+        for (tag, offset) in [ModifyDate, DateTimeOriginal, CreateDate]
+            .into_iter()
+            .zip(expected)
+        {
+            let date = exif.get(tag).unwrap().as_datetime().unwrap();
+            assert_eq!(
+                date.aware().map(|dt| dt.to_rfc3339()),
+                Some(format!("2025-09-06T20:24:47{offset}")),
+                "{tag:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cr3_dates_use_distinct_cmt2_offsets_across_rewinds() {
+        let mut data = read_sample("canon-r6.cr3").unwrap();
+        let ranges = extract_all_cmt_ranges(&data).unwrap().unwrap();
+        let (_, range) = ranges.ranges.iter().find(|(id, _)| *id == "CMT2").unwrap();
+        let cmt2 = &mut data[range.clone()];
+        // The R6 stores OffsetTime, OffsetTimeOriginal and OffsetTimeDigitized
+        // consecutively. Give them distinct values to catch incorrect fallback.
+        let offsets = b"-08:00\0-08:00\0-08:00\0";
+        let pos = cmt2
+            .windows(offsets.len())
+            .position(|w| w == offsets)
+            .unwrap();
+        cmt2[pos..pos + offsets.len()].copy_from_slice(b"+01:00\0+05:30\0-03:30\0");
+        let mut iter = MediaParser::new()
+            .parse_exif(MediaSource::from_memory(data).unwrap())
+            .unwrap();
+        let expected = ["+01:00", "+05:30", "-03:30"];
+        iter.by_ref().for_each(drop);
+        assert_cr3_dates(iter.clone_rewound(), expected);
+        iter.rewind();
+        assert_cr3_dates(iter, expected);
+    }
+
+    #[cfg(feature = "tokio")]
+    #[tokio::test]
+    async fn cr3_async_dates_use_cmt2_offsets() {
+        let data = read_sample("canon-r6.cr3").unwrap();
+        let ms = crate::AsyncMediaSource::from_memory(data).unwrap();
+        let iter = MediaParser::new().parse_exif_async(ms).await.unwrap();
+        assert_cr3_dates(iter, ["-08:00"; 3]);
+    }
+
+    #[test]
+    fn cr3_without_cmt1_still_reads_cmt2_dates() {
+        use crate::ExifTag::{CreateDate, DateTimeOriginal, ModifyDate};
+        let mut data = read_sample("canon-r6.cr3").unwrap();
+        let ranges = extract_all_cmt_ranges(&data).unwrap().unwrap();
+        let (_, range) = ranges.ranges.iter().find(|(id, _)| *id == "CMT1").unwrap();
+        // Make the CMT1 box unrecognized without shifting any other box.
+        data[range.start - 4..range.start].copy_from_slice(b"free");
+        let exif: crate::Exif = MediaParser::new()
+            .parse_exif(MediaSource::from_memory(data).unwrap())
+            .unwrap()
+            .into();
+        assert!(exif.get(ModifyDate).is_none());
+        for tag in [DateTimeOriginal, CreateDate] {
+            assert_eq!(
+                exif.get(tag).unwrap().to_string(),
+                "2025-09-06T20:24:47-08:00"
+            );
+        }
+    }
+
     #[test_case("canon-r6.cr3")]
     fn cr3_moov_box_parsing(path: &str) {
         let _ = tracing_subscriber::fmt().with_test_writer().try_init();

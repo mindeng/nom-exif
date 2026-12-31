@@ -159,19 +159,6 @@ impl<'a> ExifEntryRef<'a> {
     }
 }
 
-/// Represents an additional TIFF data block to be processed after the primary block.
-/// Used for CR3 files with multiple CMT boxes (CMT1, CMT2, CMT3).
-#[derive(Clone)]
-pub(crate) struct TiffDataBlock {
-    /// Block identifier (e.g., "CMT1", "CMT2", "CMT3")
-    #[allow(dead_code)]
-    pub block_id: String,
-    /// Pre-sliced bytes view for this block's data
-    pub data: Bytes,
-    /// TIFF header information (optional, if known)
-    pub header: Option<TiffHeader>,
-}
-
 /// Parses header from input data, and returns an [`ExifIter`].
 ///
 /// All entries are lazy-parsed. That is, only when you iterate over
@@ -185,7 +172,10 @@ pub(crate) fn input_into_iter(
     input: impl Into<bytes::Bytes> + Debug,
     state: Option<TiffHeader>,
 ) -> crate::Result<ExifIter> {
-    let input: bytes::Bytes = input.into();
+    Ok(ExifIter::new(tiff_root(input.into(), state)?))
+}
+
+fn tiff_root(input: Bytes, state: Option<TiffHeader>) -> crate::Result<IfdIter> {
     let header = match state {
         // header has been parsed, and header has been skipped, input data
         // is the IFD data
@@ -213,21 +203,11 @@ pub(crate) fn input_into_iter(
     }
     tracing::debug!(?header, offset = start);
 
-    let mut ifd0 = IfdIter::try_new(
-        0,
-        input.clone(),
-        header.to_owned(),
-        start,
-        TzOffsets::default(),
-    )?;
-
-    let tz = ifd0.find_tz_offsets();
-    ifd0.tz = tz.clone();
-    let iter: ExifIter = ExifIter::new(input, header, tz, ifd0);
-
-    tracing::debug!(?iter, "got IFD0");
-
-    Ok(iter)
+    let mut ifd0 = IfdIter::try_new(0, input, header, start, TzOffsets::default())?;
+    if let Some(exif_ifd) = ifd0.find_exif_iter() {
+        ifd0.tz = exif_ifd.scan_tz_offsets();
+    }
+    Ok(ifd0)
 }
 
 /// Time zone offsets of the Exif date tags. Each date tag has its own offset
@@ -244,6 +224,18 @@ pub(crate) struct TzOffsets {
 }
 
 impl TzOffsets {
+    fn fill_missing(&mut self, other: &Self) {
+        if self.modify.is_none() {
+            self.modify.clone_from(&other.modify);
+        }
+        if self.original.is_none() {
+            self.original.clone_from(&other.original);
+        }
+        if self.digitized.is_none() {
+            self.digitized.clone_from(&other.digitized);
+        }
+    }
+
     /// The offset for the given date tag, or else the offset of another date.
     fn for_tag(&self, tag: u16) -> &Option<String> {
         let own = match ExifTag::from_code(tag) {
@@ -271,21 +263,15 @@ impl TzOffsets {
 /// Since the original's iteration index may have been modified by
 /// `Iterator::next()` calls.
 pub struct ExifIter {
-    input: Bytes,
-    tiff_header: TiffHeader,
-    tz: TzOffsets,
-    primary_ifd0: IfdIter,
+    // Immutable roots for rewind and for resolving offsets in the active block.
     ifd0: IfdIter,
+    additional_blocks: Vec<IfdIter>,
+    current_block_index: usize,
 
     // Iterating status
     ifds: Vec<IfdIter>,
     visited_offsets: HashSet<usize>,
 
-    // Multi-block support for CR3 files with multiple CMT boxes
-    /// Additional TIFF data blocks to process after the primary block
-    additional_blocks: Vec<TiffDataBlock>,
-    /// Current block index: 0 = primary block, 1+ = additional blocks
-    current_block_index: usize,
     /// Tags encountered so far for duplicate filtering
     /// (ifd_index, ifd_kind, tag_code). The namespace is part of the key
     /// because sub-IFDs share their parent's index, so keying on the index
@@ -297,9 +283,7 @@ pub struct ExifIter {
 impl Debug for ExifIter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExifIter")
-            .field("data len", &self.input.len())
-            .field("tiff_header", &self.tiff_header)
-            .field("ifd0", &self.ifd0)
+            .field("ifd0", self.active_ifd0())
             .field("state", &self.ifds.first().map(|x| (x.index, x.pos)))
             .field("ifds num", &self.ifds.len())
             .field("additional_blocks", &self.additional_blocks.len())
@@ -315,18 +299,9 @@ impl Clone for ExifIter {
 }
 
 impl ExifIter {
-    pub(crate) fn new(
-        input: bytes::Bytes,
-        tiff_header: TiffHeader,
-        tz: TzOffsets,
-        ifd0: IfdIter,
-    ) -> ExifIter {
+    fn new(ifd0: IfdIter) -> Self {
         let ifds = vec![ifd0.clone()];
         ExifIter {
-            input,
-            tiff_header,
-            tz,
-            primary_ifd0: ifd0.clone(),
             ifd0,
             ifds,
             visited_offsets: HashSet::new(),
@@ -337,36 +312,57 @@ impl ExifIter {
         }
     }
 
+    /// CMT2 is itself an Exif directory. Read its offsets before yielding
+    /// CMT1's ModifyDate, even when the caller only consumes the first block.
+    pub(super) fn from_cr3(cmt1: Option<Bytes>, cmt2: Option<Bytes>) -> crate::Result<Self> {
+        let primary = cmt1.map(|data| tiff_root(data, None)).transpose()?;
+        let Some(data) = cmt2 else {
+            return primary.map(Self::new).ok_or(crate::Error::ExifNotFound);
+        };
+        let mut exif = match tiff_root(data, None) {
+            Ok(root) => root,
+            Err(e) => {
+                let Some(main) = primary else { return Err(e) };
+                tracing::warn!(error = %e, "Skipping invalid CMT2");
+                return Ok(Self::new(main));
+            }
+        };
+        let mut offsets = exif.scan_tz_offsets();
+        offsets.fill_missing(&exif.tz);
+        exif.tz = offsets;
+        let Some(mut main) = primary else {
+            return Ok(Self::new(exif));
+        };
+        main.tz.fill_missing(&exif.tz);
+        Ok(Self {
+            additional_blocks: vec![exif],
+            ..Self::new(main)
+        })
+    }
+
+    fn active_ifd0(&self) -> &IfdIter {
+        match self.current_block_index {
+            0 => &self.ifd0,
+            i => &self.additional_blocks[i - 1],
+        }
+    }
+
     /// Clone with iteration state reset to entry 0.
     ///
     /// Cheap: `ExifIter` shares its underlying `bytes::Bytes` via refcount.
     pub fn clone_rewound(&self) -> Self {
-        let ifd0 = self.primary_ifd0.clone_and_rewind();
-        let ifds = vec![ifd0.clone()];
         Self {
-            input: ifd0.input.clone(),
-            tiff_header: ifd0.header.clone(),
-            tz: ifd0.tz.clone(),
-            primary_ifd0: ifd0.clone(),
-            ifd0,
-            ifds,
-            visited_offsets: HashSet::new(),
             additional_blocks: self.additional_blocks.clone(),
-            current_block_index: 0,
-            encountered_tags: HashSet::new(),
             has_embedded_track: self.has_embedded_track,
+            ..Self::new(self.ifd0.clone())
         }
     }
 
     /// Reset iteration to the first entry (in-place). After this call,
     /// `next()` yields entries starting from IFD0 entry 0 again.
     pub fn rewind(&mut self) {
-        let ifd0 = self.primary_ifd0.clone_and_rewind();
-        self.input = ifd0.input.clone();
-        self.tiff_header = ifd0.header.clone();
-        self.tz = ifd0.tz.clone();
-        self.ifds = vec![ifd0.clone()];
-        self.ifd0 = ifd0;
+        self.ifds.clear();
+        self.ifds.push(self.ifd0.clone());
         self.visited_offsets.clear();
         self.current_block_index = 0;
         self.encountered_tags.clear();
@@ -402,7 +398,8 @@ impl ExifIter {
             }
             Err(e) => return Err(e.clone().into()),
         };
-        if offset as usize >= iter.input.len() {
+        let root = iter.active_ifd0();
+        if offset as usize >= root.input.len() {
             return Err(crate::Error::Malformed {
                 kind: crate::error::MalformedKind::IfdEntry,
                 message: "GPSInfo offset out of range".into(),
@@ -411,33 +408,13 @@ impl ExifIter {
 
         let mut gps_subifd = IfdIter::try_new(
             gps.ifd().as_usize(),
-            iter.input.clone(),
-            iter.tiff_header,
+            root.input.clone(),
+            root.header.clone(),
             offset as usize,
-            iter.tz.clone(),
+            root.tz.clone(),
         )?
         .tag_code(ExifTag::GPSInfo.code());
         Ok(gps_subifd.parse_gps_info())
-    }
-
-    /// Add an additional TIFF data block to be iterated after the current block.
-    /// Used internally for CR3 files with multiple CMT boxes.
-    ///
-    /// # Arguments
-    /// * `block_id` - Identifier for this TIFF block (e.g., "CMT2", "CMT3")
-    /// * `data` - Pre-sliced `Bytes` view containing this block's TIFF data
-    /// * `header` - Optional TIFF header if already parsed
-    pub(crate) fn add_tiff_block(
-        &mut self,
-        block_id: String,
-        data: bytes::Bytes,
-        header: Option<TiffHeader>,
-    ) {
-        self.additional_blocks.push(TiffDataBlock {
-            block_id,
-            data,
-            header,
-        });
     }
 
     /// Internal-only setter used by [`crate::MediaParser::parse_exif`] to
@@ -563,49 +540,13 @@ impl ExifIter {
     /// Attempt to load and start iterating the next additional TIFF block.
     /// Returns true if a new block was successfully loaded, false if no more blocks.
     fn load_next_block(&mut self) -> bool {
-        // Move to the next additional block
-        let block_index = self.current_block_index;
-        if block_index >= self.additional_blocks.len() {
+        let Some(root) = self.additional_blocks.get(self.current_block_index) else {
             return false;
-        }
-
-        let block = &self.additional_blocks[block_index];
-        tracing::debug!(
-            block_id = block.block_id,
-            block_index,
-            "Loading additional TIFF block"
-        );
-
-        // Get the data for this block from the shared input
-        let block_data = block.data.clone();
-        let header = block.header.clone();
-
-        // Try to create an ExifIter for this block
-        match input_into_iter(block_data, header) {
-            Ok(iter) => {
-                // Update our active block state without overwriting primary_ifd0.
-                self.input = iter.input;
-                self.tiff_header = iter.tiff_header;
-                self.tz = iter.tz;
-                self.ifd0 = iter.ifd0;
-                self.ifds = vec![self.ifd0.clone()];
-                self.visited_offsets.clear();
-                self.current_block_index += 1;
-
-                tracing::debug!(block_index, "Successfully loaded additional TIFF block");
-                true
-            }
-            Err(e) => {
-                tracing::warn!(
-                    block_index,
-                    error = %e,
-                    "Failed to load additional TIFF block, skipping"
-                );
-                // Move to next block and try again
-                self.current_block_index += 1;
-                self.load_next_block()
-            }
-        }
+        };
+        self.ifds.push(root.clone());
+        self.visited_offsets.clear();
+        self.current_block_index += 1;
+        true
     }
 
     /// Check if a tag should be included based on duplicate filtering.
@@ -645,7 +586,7 @@ impl Iterator for ExifIter {
                     ifds_depth = depth,
                     "ifd depth is too deep, just go back to ifd0"
                 );
-                self.ifds.push(self.ifd0.clone_with_state());
+                self.ifds.push(self.active_ifd0().clone());
             }
 
             let mut ifd = self.ifds.pop()?;
@@ -765,18 +706,6 @@ impl Debug for IfdIter {
 }
 
 impl IfdIter {
-    pub fn rewind(&mut self) {
-        self.index = 0;
-        // Skip the first two bytes, which is the entry num
-        self.pos = self.offset + 2;
-    }
-
-    pub fn clone_and_rewind(&self) -> Self {
-        let mut it = self.clone();
-        it.rewind();
-        it
-    }
-
     pub fn tag_code_maybe(mut self, code: Option<u16>) -> Self {
         self.tag_code = code.map(|x| x.into());
         self.kind = Self::kind_for(code);
@@ -996,13 +925,16 @@ impl IfdIter {
         None
     }
 
-    pub fn find_exif_iter(&self) -> Option<IfdIter> {
+    fn find_exif_iter(&self) -> Option<IfdIter> {
         let endian = self.header.endian;
         // find ExifOffset
         for i in 0..self.entry_num {
             let pos = self.pos + i as usize * IFD_ENTRY_SIZE;
             let (_, tag) =
                 complete::u16::<_, nom::error::Error<_>>(endian)(&self.input[pos..]).ok()?;
+            if tag == 0 {
+                break;
+            }
             if tag == ExifTag::ExifOffset.code() {
                 let entry_data = self.input.slice_checked(pos..pos + IFD_ENTRY_SIZE)?;
                 let (_, entry) = self.parse_tag_entry(entry_data)?;
@@ -1015,15 +947,12 @@ impl IfdIter {
         None
     }
 
-    pub fn find_tz_offsets(&self) -> TzOffsets {
+    fn scan_tz_offsets(&self) -> TzOffsets {
         let mut tz = TzOffsets::default();
-        let Some(exif_ifd) = self.find_exif_iter() else {
-            return tz;
-        };
-        let endian = exif_ifd.header.endian;
-        for i in 0..exif_ifd.entry_num {
-            let pos = exif_ifd.pos + i as usize * IFD_ENTRY_SIZE;
-            let Some(entry_data) = exif_ifd.input.slice_checked(pos..pos + IFD_ENTRY_SIZE) else {
+        let endian = self.header.endian;
+        for i in 0..self.entry_num {
+            let pos = self.pos + i as usize * IFD_ENTRY_SIZE;
+            let Some(entry_data) = self.input.slice_checked(pos..pos + IFD_ENTRY_SIZE) else {
                 break;
             };
             let Ok((_, tag)) = complete::u16::<_, nom::error::Error<_>>(endian)(entry_data) else {
@@ -1041,7 +970,7 @@ impl IfdIter {
                 _ => continue,
             };
             if slot.is_none() {
-                let Some((_, entry)) = exif_ifd.parse_tag_entry(entry_data) else {
+                let Some((_, entry)) = self.parse_tag_entry(entry_data) else {
                     break;
                 };
                 *slot = entry
@@ -1148,13 +1077,6 @@ impl IfdIter {
             altitude,
             speed,
         })
-    }
-
-    fn clone_with_state(&self) -> IfdIter {
-        let mut it = self.clone();
-        it.index = self.index;
-        it.pos = self.pos;
-        it
     }
 }
 
@@ -1337,7 +1259,9 @@ mod tests {
             Some(tz.to_string())
         };
         assert_eq!(
-            iter.tz.for_tag(crate::ExifTag::DateTimeOriginal.code()),
+            iter.active_ifd0()
+                .tz
+                .for_tag(crate::ExifTag::DateTimeOriginal.code()),
             &expect
         );
         let exif: Exif = iter.into();
@@ -1755,6 +1679,20 @@ mod tests {
     }
 
     #[test]
+    fn cr3_missing_or_invalid_cmt2_preserves_primary_dates() {
+        use crate::ExifTag::{ModifyDate, OffsetTime};
+        let primary = bytes::Bytes::from(tiff_with_offsets(&[(OffsetTime, "+01:00")]));
+        for extra in [None, Some(bytes::Bytes::from_static(b"bad TIFF"))] {
+            let iter = super::ExifIter::from_cr3(Some(primary.clone()), extra).unwrap();
+            let exif: Exif = iter.into();
+            assert_eq!(
+                exif.get(ModifyDate).unwrap().to_string(),
+                "2025-07-01T12:00:00+01:00"
+            );
+        }
+    }
+
+    #[test]
     fn additional_block_syncs_tz_and_gps_buffer() {
         use crate::exif::gps::{LatLng, LatRef, LonRef};
         use crate::values::URational;
@@ -1825,8 +1763,7 @@ mod tests {
             block1.extend(d.to_be_bytes());
         }
 
-        let mut iter = input_into_iter(block0, None).unwrap();
-        iter.add_tiff_block("CMT2".into(), bytes::Bytes::from(block1), None);
+        let mut iter = super::ExifIter::from_cr3(Some(block0.into()), Some(block1.into())).unwrap();
 
         let expected_lat = LatLng {
             degrees: URational::new(10, 1),
@@ -1847,9 +1784,12 @@ mod tests {
 
         // Exhaust iterator so Block 1 becomes the active block.
         assert!(iter.by_ref().count() > 0);
-        assert_eq!(iter.tiff_header.endian, nom::number::Endianness::Big);
         assert_eq!(
-            iter.tz.for_tag(DateTimeOriginal.code()),
+            iter.active_ifd0().header.endian,
+            nom::number::Endianness::Big
+        );
+        assert_eq!(
+            iter.active_ifd0().tz.for_tag(DateTimeOriginal.code()),
             &Some("+05:00".to_string())
         );
 
@@ -1858,10 +1798,19 @@ mod tests {
         assert_eq!(gps_after.latitude, expected_lat);
         assert_eq!(gps_after.longitude, expected_lon);
 
-        // Rewinding restores primary block's endianness, tz, and entries.
+        // Rewinding restores the primary block with its inherited CR3 offset.
         iter.rewind();
-        assert_eq!(iter.tiff_header.endian, nom::number::Endianness::Little);
-        assert_eq!(iter.tz.for_tag(DateTimeOriginal.code()), &None);
+        assert_eq!(
+            iter.active_ifd0().header.endian,
+            nom::number::Endianness::Little
+        );
+        assert_eq!(
+            iter.active_ifd0()
+                .tz
+                .for_tag(DateTimeOriginal.code())
+                .as_deref(),
+            Some("+05:00")
+        );
         let first = iter.next().unwrap();
         assert_eq!(first.tag().tag(), Some(Make));
         assert_eq!(first.value().and_then(|v| v.as_str()), Some("Primary"));
@@ -1906,7 +1855,10 @@ mod tests {
         buf.extend(b"+02:00\0");
 
         let iter = input_into_iter(buf, None).unwrap();
-        assert_eq!(iter.tz.for_tag(DateTimeOriginal.code()), &None);
+        assert_eq!(
+            iter.active_ifd0().tz.for_tag(DateTimeOriginal.code()),
+            &None
+        );
         let exif: Exif = iter.into();
         let date = exif.get(DateTimeOriginal).unwrap().as_datetime().unwrap();
         assert!(date.aware().is_none());

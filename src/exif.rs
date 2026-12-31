@@ -88,8 +88,7 @@ fn detect_motion_photo<R: Read>(parser: &mut MediaParser, reader: &mut R) -> boo
     }
 }
 
-/// Special parser for CR3 files that extracts all CMT blocks (CMT1, CMT2, CMT3)
-/// and adds them as additional TIFF blocks to the ExifIter.
+/// Load the Canon metadata blocks together so CMT2 can supply CMT1's time zone.
 #[tracing::instrument(skip(reader, skip_by_seek))]
 fn parse_cr3_exif_iter<R: Read>(
     parser: &mut MediaParser,
@@ -101,71 +100,29 @@ fn parse_cr3_exif_iter<R: Read>(
         cr3::extract_all_cmt_ranges(buf)
     })?;
 
-    let Some(cmt_ranges) = cmt_ranges else {
-        return Err(crate::Error::Malformed {
-            kind: crate::error::MalformedKind::IsoBmffBox,
-            message: "cr3: no CMT data found".into(),
-        });
-    };
+    cr3_ranges_to_iter(parser, cmt_ranges)
+}
 
-    if cmt_ranges.ranges.is_empty() {
-        return Err(crate::Error::Malformed {
-            kind: crate::error::MalformedKind::IsoBmffBox,
-            message: "cr3: no CMT ranges available".into(),
-        });
-    }
+fn cr3_ranges_to_iter(
+    parser: &mut impl ShareBuf,
+    ranges: Option<cr3::Cr3CmtRanges>,
+) -> crate::Result<ExifIter> {
+    let ranges = ranges.ok_or_else(|| crate::Error::Malformed {
+        kind: crate::error::MalformedKind::IsoBmffBox,
+        message: "cr3: no CMT data found".into(),
+    })?;
 
-    tracing::debug!(
-        cmt_count = cmt_ranges.ranges.len(),
-        "Found CMT ranges in CR3 file"
-    );
-
-    // Get the first CMT range (CMT1) to create the primary ExifIter
-    let (first_block_id, first_range) = &cmt_ranges.ranges[0];
-    tracing::debug!(
-        block_id = first_block_id,
-        range = ?first_range,
-        "Creating primary ExifIter from first CMT block"
-    );
-
-    // Take ownership of the parser's full buffer once. All CMT block ranges
-    // are relative to the parser's position-adjusted buffer view; absolute
-    // ranges within `full` are obtained by adding `position`.
+    // extract_all_cmt_ranges has checked each range against the active buffer.
+    // Both directories share the original allocation. CMT3 contains MakerNotes.
     let (full, position) = parser.share_buf();
-
-    // Invariant: parse_moov_box uses streaming::take(box_size) for every box,
-    // so when extract_all_cmt_ranges returns Some, all child boxes (including
-    // CMT1/2/3 data) are fully loaded into `full`. Step 3a hardens this from
-    // a soft warning to a structured ParsingError, so reaching here always
-    // means every range fits within `full`.
-    debug_assert!(
-        cmt_ranges
+    let block = |id: &str| {
+        ranges
             .ranges
             .iter()
-            .all(|(_, r)| r.end + position <= full.len()),
-        "CMT range extends beyond loaded buffer; parse_moov_box invariant violated"
-    );
-
-    let primary_abs = (first_range.start + position)..(first_range.end + position);
-    let primary_view = full.slice(primary_abs);
-    let mut iter = input_into_iter(primary_view, None)?;
-
-    for (block_id, range) in cmt_ranges.ranges.iter().skip(1) {
-        if *block_id == "CMT3" {
-            tracing::debug!(block_id, "Skipping CMT3 (MakerNotes) - proprietary format");
-            continue;
-        }
-        let abs = (range.start + position)..(range.end + position);
-        tracing::debug!(
-            block_id,
-            original_range = ?range,
-            absolute_range = ?abs,
-            "Adding additional CMT block"
-        );
-        iter.add_tiff_block(block_id.to_string(), full.slice(abs), None);
-    }
-
-    Ok(iter)
+            .find(|(name, _)| *name == id)
+            .map(|(_, range)| full.slice((position + range.start)..(position + range.end)))
+    };
+    ExifIter::from_cr3(block("CMT1"), block("CMT2"))
 }
 
 /// Walks PNG chunks and materializes the resulting EXIF source.
@@ -271,6 +228,14 @@ pub(crate) async fn parse_exif_iter_async<P, R: AsyncRead + Unpin + Send>(
 where
     P: crate::parser_async::AsyncBufParser + crate::parser::ShareBuf,
 {
+    if mime_img == MediaMimeImage::Cr3 {
+        let ranges = parser
+            .load_and_parse(reader, skip_by_seek, |buf, _| {
+                cr3::extract_all_cmt_ranges(buf)
+            })
+            .await?;
+        return cr3_ranges_to_iter(parser, ranges);
+    }
     if mime_img == MediaMimeImage::Png {
         return parse_png_exif_iter_async(parser, reader, skip_by_seek).await;
     }
