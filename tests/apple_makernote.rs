@@ -285,7 +285,7 @@ fn pointers_inside_the_note_are_not_followed() {
     // back at the note's IFD, and neither may be followed.
     let note = apple_note(
         &[
-            ascii(0x0011, "ID-1"),
+            ascii(0x0011, "ID-123456"),
             entry(0x8769, 4, 1, &14u32.to_be_bytes()),
         ],
         14,
