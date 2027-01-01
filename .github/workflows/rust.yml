@@ -24,8 +24,8 @@ jobs:
       run: cargo build --target armv7-linux-androideabi --verbose
     - name: Run tests
       run: cargo test --verbose -- --nocapture
-    - name: Run tests for all features
-      run: cargo test --all-features --verbose -- --nocapture
+    - name: Run workspace tests for all features
+      run: cargo test --workspace --all-features --verbose -- --nocapture
     - name: Check formatting
       run: cargo fmt --check
     - name: Clippy

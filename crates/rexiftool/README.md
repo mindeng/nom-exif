@@ -34,10 +34,13 @@ rexiftool ./photos/
 rexiftool --debug photo.heic
 ```
 
-Flags:
+Text and JSON output use the `Apple.` prefix for Apple maker note tags,
+including `Apple.ContentIdentifier` and `Apple.Unknown(0x001f)`. This keeps
+their values separate from GPS and other EXIF tags that share the same codes.
 
-- `-j, --json` — JSON output instead of `key : value`. JSON is never
-  truncated and always includes thumbnail (IFD1) entries.
+### Flags
+
+- `-j, --json` — print JSON with untruncated values.
 - `--no-track` — skip embedded media tracks (e.g. Pixel Motion Photo
   MP4 trailers).
 - `--no-format` — skip format-specific metadata (e.g. PNG `tEXt`

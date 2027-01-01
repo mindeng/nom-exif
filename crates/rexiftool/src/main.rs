@@ -7,7 +7,10 @@ use std::{
 };
 
 use clap::Parser;
-use nom_exif::{ExifIter, ImageFormatMetadata, MediaKind, MediaParser, MediaSource, TrackInfo};
+use nom_exif::{
+    AppleTag, ExifIter, IfdKind, ImageFormatMetadata, MediaKind, MediaParser, MediaSource,
+    TagOrCode, TrackInfo,
+};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Registry};
 
 #[derive(Parser, Debug)]
@@ -302,21 +305,28 @@ fn compute_key_width<'a, I: Iterator<Item = &'a str>>(keys: I) -> usize {
         .unwrap_or(MIN_KEY_WIDTH)
 }
 
+// Apple codes overlap with standard IFDs. Keep their keys distinct even
+// when neither namespace has a name for the code.
+fn exif_key(kind: IfdKind, tag: TagOrCode) -> String {
+    if kind == IfdKind::AppleMakerNote {
+        return match AppleTag::from_code(tag.code()) {
+            Some(name) => format!("Apple.{name}"),
+            None => format!("Apple.{tag}"),
+        };
+    }
+    tag.to_string()
+}
+
 fn exif_iter_to_pairs(iter: ExifIter, with_thumbnail: bool) -> Vec<(String, nom_exif::EntryValue)> {
     iter.into_iter()
         .filter_map(|x| {
             if !with_thumbnail && x.ifd() == nom_exif::IfdIndex::THUMBNAIL {
                 return None;
             }
+            let kind = x.ifd_kind();
             let tag = x.tag();
             match x.into_result() {
-                Ok(v) => Some((
-                    match tag {
-                        nom_exif::TagOrCode::Tag(t) => t.to_string(),
-                        nom_exif::TagOrCode::Unknown(c) => format!("Unknown(0x{c:04x})"),
-                    },
-                    v,
-                )),
+                Ok(v) => Some((exif_key(kind, tag), v)),
                 Err(e) => {
                     tracing::warn!(?e);
                     None
