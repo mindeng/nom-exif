@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## nom-exif v3.9.0 (2027-01-01)
 
 ### Added
 
@@ -13,8 +13,9 @@
   `Exif::get_apple(AppleTag)` looks one up. The `MakerNote` entry itself is
   still yielded with its raw bytes, and code-only lookups
   (`Exif::get_by_code`) do not scan the new namespace. Offsets inside the
-  note are relative to its start; sub-IFD pointers and next-IFD links
-  inside it are not followed.
+  note are relative to its start. The parser skips sub-IFD pointers and
+  next-IFD links inside it. Thanks @morki for
+  [#76](https://github.com/mindeng/nom-exif/pull/76).
 - **Signed 32-bit arrays** — `SLONG` entries with more than one component
   are now decoded as the new `EntryValue::I32Array` (with
   `EntryValue::as_i32_slice()`) instead of being dropped with an
