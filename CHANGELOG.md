@@ -1,5 +1,14 @@
 # Changelog
 
+## rexiftool v0.2.5 (2027-01-01)
+
+### Added
+
+- Text and JSON output now include Apple maker note entries from
+  `nom-exif` 3.9.0. The `Apple.` prefix distinguishes keys such as
+  `Apple.ContentIdentifier` and `Apple.Unknown(0x001f)` from GPS and
+  other EXIF tags with the same codes. Existing GPS keys keep their names.
+
 ## nom-exif v3.9.0 (2027-01-01)
 
 ### Added
