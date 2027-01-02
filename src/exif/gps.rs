@@ -190,11 +190,13 @@ impl LatLng {
         if !degrees.is_finite() || degrees.abs() > 180.0 {
             return Err(crate::ConvertError::InvalidDecimalDegrees(degrees));
         }
-        let abs = degrees.abs();
-        let d = abs.trunc() as u32;
-        let mins_total = (abs - d as f64) * 60.0;
-        let m = mins_total.trunc() as u32;
-        let secs_hundredths = ((mins_total - m as f64) * 60.0 * 100.0).round() as u32;
+        // Round once, in hundredths of an arc second, so that a value which
+        // rounds up to a whole minute or degree carries over instead of giving
+        // 60 seconds or 60 minutes.
+        let total_hundredths = (degrees.abs() * 360_000.0).round() as u32;
+        let d = total_hundredths / 360_000;
+        let m = total_hundredths / 6_000 % 60;
+        let secs_hundredths = total_hundredths % 6_000;
         Ok(Self::new(
             URational::new(d, 1),
             URational::new(m, 1),
@@ -585,6 +587,34 @@ mod tests {
         let p = LatLng::try_from_decimal_degrees(43.5).unwrap();
         let back = p.to_decimal_degrees().unwrap();
         assert!((back - 43.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn latlng_try_from_decimal_degrees_carries_rounded_seconds() {
+        // 12.35 - 12 is slightly below 0.35 in f64, so the seconds of 20'
+        // round up to a whole minute.
+        let p = LatLng::try_from_decimal_degrees(12.35).unwrap();
+        assert_eq!(p.degrees, URational::new(12, 1));
+        assert_eq!(p.minutes, URational::new(21, 1));
+        assert_eq!(p.seconds, URational::new(0, 100));
+
+        let p = LatLng::try_from_decimal_degrees(10.999_999_9).unwrap();
+        assert_eq!(p.degrees, URational::new(11, 1));
+        assert_eq!(p.minutes, URational::new(0, 1));
+        assert_eq!(p.seconds, URational::new(0, 100));
+
+        let p = LatLng::try_from_decimal_degrees(43.5).unwrap();
+        assert_eq!(p.degrees, URational::new(43, 1));
+        assert_eq!(p.minutes, URational::new(30, 1));
+        assert_eq!(p.seconds, URational::new(0, 100));
+    }
+
+    #[test]
+    fn gps_info_from_iso6709_has_no_60_seconds() {
+        let gps: GPSInfo = "+12.35+139.6917/".parse().unwrap();
+        assert_eq!(gps.latitude.minutes, URational::new(21, 1));
+        assert_eq!(gps.latitude.seconds, URational::new(0, 100));
+        assert!((gps.latitude_decimal().unwrap() - 12.35).abs() < 1e-6);
     }
 
     #[test]
