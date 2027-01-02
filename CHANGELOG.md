@@ -1,5 +1,22 @@
 # Changelog
 
+## nom-exif v3.9.1 (2027-01-02)
+
+### Fixed
+
+- **GPS seconds carry in `LatLng::try_from_decimal_degrees`** — decimal
+  degrees whose rounded seconds reach 60.00" (such as `12.35`, which is
+  slightly below 0.35 in `f64`, or values near a whole minute/degree like
+  `10.9999999`) now carry cleanly into minutes and degrees instead of
+  producing `60.00"` in the seconds slot. This also fixes ISO 6709 parsing
+  via `GPSInfo::from_str`. Thanks @sujal712 for
+  [#77](https://github.com/mindeng/nom-exif/pull/77).
+- **SPDX license metadata in `Cargo.toml`** — replaced
+  `license-file = "LICENSE"` with `license = "MIT"` so crates.io and
+  license checkers such as `cargo-deny` recognize the MIT license. The
+  `LICENSE` file remains in the published crate. Thanks @morki for
+  [#78](https://github.com/mindeng/nom-exif/pull/78).
+
 ## rexiftool v0.2.5 (2027-01-01)
 
 ### Added
